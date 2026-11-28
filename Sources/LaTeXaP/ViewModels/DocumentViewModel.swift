@@ -119,6 +119,7 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var showPaperWizardSheet: Bool = false
     @Published public var isBlindReviewEnabled: Bool = false
     @Published public var isDoubleSpacedEnabled: Bool = false
+    @Published public var isEmphAliasToTextitEnabled: Bool = false
 
     // MARK: - Academic Stats, Rubric Targets & Student Mode (v0.2.0)
     @Published public var academicStats: AcademicDocumentStats = AcademicDocumentStats()
@@ -340,7 +341,25 @@ public final class DocumentViewModel: ObservableObject {
         )
         isBlindReviewEnabled = sourceText.contains("\\linenumbers")
         isDoubleSpacedEnabled = sourceText.contains("\\doublespacing")
+        isEmphAliasToTextitEnabled = Self.containsEmphToTextitAlias(in: sourceText)
         refreshSpellingIssues()
+    }
+
+    public static func containsEmphToTextitAlias(in source: String) -> Bool {
+        let lines = source.components(separatedBy: .newlines)
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("%") { continue }
+            if trimmed.contains("\\let\\emph\\textit") ||
+               trimmed.contains("\\let\\emph=\\textit") ||
+               trimmed.contains("\\renewcommand{\\emph}[1]{\\textit{#1}}") ||
+               trimmed.contains("\\renewcommand\\emph[1]{\\textit{#1}}") ||
+               trimmed.contains("\\RenewDocumentCommand{\\emph}{ m }{\\textit{#1}}") ||
+               trimmed.contains("\\RenewDocumentCommand{\\emph}{m}{\\textit{#1}}") {
+                return true
+            }
+        }
+        return false
     }
 
     private func refreshSpellingIssues() {
@@ -441,6 +460,10 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
+    public func createNewBlankDocument() {
+        loadTemplate(LaTeXCatalog.blankTemplate)
+    }
+
     public func loadTemplate(_ template: LaTeXTemplate) {
         currentFileURL = nil
         activeProject = nil
@@ -456,7 +479,42 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func insertSnippet(_ snippet: LaTeXSnippet) {
+        if snippet.id == "alias-emph-textit" {
+            toggleEmphToTextitAlias(true)
+            return
+        }
         insertRawBlock(snippet.code)
+    }
+
+    public func toggleEmphToTextitAlias(_ enabled: Bool) {
+        isEmphAliasToTextitEnabled = enabled
+        let aliasDeclaration = "\\let\\emph\\textit"
+        if enabled {
+            guard !Self.containsEmphToTextitAlias(in: sourceText) else { return }
+            var lines = sourceText.components(separatedBy: .newlines)
+            if let beginDocIndex = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("\\begin{document}") }) {
+                lines.insert(aliasDeclaration, at: beginDocIndex)
+                sourceText = lines.joined(separator: "\n")
+            } else if let docClassIndex = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("\\documentclass") }) {
+                lines.insert(aliasDeclaration, at: docClassIndex + 1)
+                sourceText = lines.joined(separator: "\n")
+            } else {
+                sourceText = aliasDeclaration + "\n" + sourceText
+            }
+        } else {
+            var lines = sourceText.components(separatedBy: .newlines)
+            lines.removeAll { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("%") { return false }
+                return trimmed == "\\let\\emph\\textit" ||
+                    trimmed == "\\let\\emph=\\textit" ||
+                    trimmed == "\\renewcommand{\\emph}[1]{\\textit{#1}}" ||
+                    trimmed == "\\renewcommand\\emph[1]{\\textit{#1}}" ||
+                    trimmed == "\\RenewDocumentCommand{\\emph}{ m }{\\textit{#1}}" ||
+                    trimmed == "\\RenewDocumentCommand{\\emph}{m}{\\textit{#1}}"
+            }
+            sourceText = lines.joined(separator: "\n")
+        }
     }
 
     public func insertRawBlock(_ block: String) {

@@ -99,6 +99,37 @@ public struct MainWorkspaceView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
+                Menu {
+                    Button {
+                        viewModel.createNewBlankDocument()
+                    } label: {
+                        Label("New Blank Document", systemImage: "doc")
+                    }
+
+                    Button {
+                        uiState.wizardInitialTemplateId = nil
+                        viewModel.showPaperWizardSheet = true
+                    } label: {
+                        Label("New Academic Paper Wizard...", systemImage: "wand.and.stars")
+                    }
+
+                    Divider()
+
+                    Menu("New from Starter Template") {
+                        ForEach(LaTeXCatalog.templates) { template in
+                            Button(template.name) {
+                                viewModel.loadTemplate(template)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("New", systemImage: "doc.badge.plus")
+                } primaryAction: {
+                    viewModel.createNewBlankDocument()
+                }
+                .help("Create a new minimal blank LaTeX document (⌘N) or choose a starter template")
+                .accessibilityLabel("New Document")
+
                 Button {
                     viewModel.openTexFile()
                 } label: {
@@ -772,6 +803,29 @@ public struct MainWorkspaceView: View {
                     }
                 }
 
+                Section("Command Aliases") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Alias \\emph to \\textit")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Inserts \\let\\emph\\textit in preamble")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(viewModel.isEmphAliasToTextitEnabled ? "Remove" : "Add Alias") {
+                            viewModel.toggleEmphToTextitAlias(!viewModel.isEmphAliasToTextitEnabled)
+                        }
+                        .controlSize(.mini)
+                        .accessibilityLabel(
+                            viewModel.isEmphAliasToTextitEnabled
+                                ? "Remove emph to textit alias"
+                                : "Add emph to textit alias"
+                        )
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 Section("CTAN Font Packages") {
                     ForEach(LaTeXCatalog.ctanFontPresets) { preset in
                         let isIncluded = viewModel.sourceText.contains("{\(preset.packageName)}")
@@ -1253,6 +1307,17 @@ public struct MainWorkspaceView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
+
+                Button {
+                    viewModel.createNewBlankDocument()
+                } label: {
+                    Label("New Blank Document", systemImage: "doc.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel("New Blank Document")
+                .accessibilityHint("Creates a minimal Overleaf-style blank LaTeX document (Command-N)")
 
                 Button {
                     uiState.wizardInitialTemplateId = nil

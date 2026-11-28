@@ -616,7 +616,7 @@ private final class NewRepoProjectUIState: ObservableObject {
     @Published var customSlug: String = ""
     @Published var slugManuallyEdited: Bool = false
     @Published var starterSource: NewRepoProjectSource = .template
-    @Published var selectedTemplateId: String = LaTeXCatalog.defaultTemplate.id
+    @Published var selectedTemplateId: String = LaTeXCatalog.blankTemplate.id
     @Published var localError: String? = nil
 }
 

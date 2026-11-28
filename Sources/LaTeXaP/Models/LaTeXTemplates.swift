@@ -50,9 +50,34 @@ public struct LaTeXPackagePreset: Identifiable, Sendable {
 }
 
 public enum LaTeXCatalog {
-    public static let defaultTemplate = templates[0]
+    public static let blankTemplate = LaTeXTemplate(
+        id: "minimal-blank",
+        name: "Minimal Blank Document",
+        subtitle: "Clean Overleaf-style default article with title block, graphicx, and Introduction section",
+        icon: "doc",
+        category: "Academic Papers",
+        content: #"""
+\documentclass{article}
+\usepackage{graphicx} % Required for inserting images
+
+\title{Untitled Document}
+\author{Author}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+
+\end{document}
+"""#
+    )
+
+    public static let defaultTemplate = templates.first(where: { $0.id == "expl3-showcase" }) ?? blankTemplate
 
     public static let templates: [LaTeXTemplate] = [
+        blankTemplate,
         LaTeXTemplate(
             id: "expl3-showcase",
             name: "LaTeX3 (expl3 + xparse) Showcase",
@@ -1016,6 +1041,13 @@ A one-step integrator $\Phi_h$ is symplectic if its Jacobian preserves the canon
 
     public static let snippets: [LaTeXSnippet] = [
         LaTeXSnippet(
+            id: "alias-emph-textit",
+            title: "Alias \\emph to \\textit (\\let\\emph\\textit)",
+            category: "Typography & Aliases",
+            description: "Aliases \\emph to \\textit in the preamble so \\emph{...} always typesets as \\textit{...}.",
+            code: "\\let\\emph\\textit"
+        ),
+        LaTeXSnippet(
             id: "expl3-block",
             title: "ExplSyntaxOn ... ExplSyntaxOff Block",
             category: "LaTeX3 (expl3)",
@@ -1294,8 +1326,10 @@ def gradient_step(x: list[float], lr: float = 1e-2) -> list[float]:
         }
 
         // 2. Sanitize and apply Title / Author / Institution / Course
+        let isMinimalBlank = (baseTemplate.id == blankTemplate.id)
         let cleanTitle = AcademicSanitizer.escapeLaTeXText(config.title, allowSafeInlineMath: true)
-        let safeTitle = cleanTitle.isEmpty ? "Untitled Academic Paper" : cleanTitle
+        let defaultTitle = isMinimalBlank ? "Untitled Document" : "Untitled Academic Paper"
+        let safeTitle = cleanTitle.isEmpty ? defaultTitle : cleanTitle
 
         let safeAuthor: String
         if config.anonymizedBlindReview {
@@ -1304,18 +1338,20 @@ def gradient_step(x: list[float], lr: float = 1e-2) -> list[float]:
             let authorName = AcademicSanitizer.escapeLaTeXText(config.author)
             let institution = AcademicSanitizer.escapeLaTeXText(config.institution)
             let course = AcademicSanitizer.escapeLaTeXText(config.courseOrVenue)
+            let fallbackAuthor = isMinimalBlank ? "Author" : "Student Author"
             let parts = [
-                authorName.isEmpty ? "Student Author" : authorName,
+                authorName.isEmpty ? fallbackAuthor : authorName,
                 institution,
                 course
             ].filter { !$0.isEmpty }
             safeAuthor = parts.joined(separator: " \\\\ ")
         }
 
-        source = replaceTopLevelCommandArg(in: source, command: "title", newArg: "\\textbf{\(safeTitle)}")
+        let titleArg = isMinimalBlank ? safeTitle : "\\textbf{\(safeTitle)}"
+        source = replaceTopLevelCommandArg(in: source, command: "title", newArg: titleArg)
         source = replaceTopLevelCommandArg(in: source, command: "author", newArg: safeAuthor)
 
-        // 3. Bibliography style preset
+        // 3. Bibliography style preset (skip automatic biblatex injection for minimal-blank to keep it minimal)
         let bibOption = config.bibliographyStyle.biblatexStyleOption
         if let bibRegex = try? NSRegularExpression(pattern: #"\\usepackage(?:\[[^\]]*\])?\{biblatex\}"#) {
             let ns = source as NSString
@@ -1326,7 +1362,7 @@ def gradient_step(x: list[float], lr: float = 1e-2) -> list[float]:
                     range: NSRange(location: 0, length: ns.length),
                     withTemplate: NSRegularExpression.escapedTemplate(for: replacement)
                 )
-            } else if let beginDocRange = source.range(of: "\\begin{document}") {
+            } else if baseTemplate.id != blankTemplate.id, let beginDocRange = source.range(of: "\\begin{document}") {
                 source.insert(contentsOf: "\\usepackage[style=\(bibOption),backend=bibtex]{biblatex}\n\\addbibresource{references.bib}\n", at: beginDocRange.lowerBound)
             }
         }

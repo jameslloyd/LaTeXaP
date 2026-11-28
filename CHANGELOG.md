@@ -2,6 +2,19 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.3.3] — 2026-11-28
+
+### Added & Improved
+- **Overleaf-Style Minimal Blank Document (`⌘N`)**:
+  - Added `LaTeXCatalog.blankTemplate` (`minimal-blank`) featuring a clean default `article` document with `graphicx`, `\title{Untitled Document}`, `\author{Author}`, `\date{\today}`, `\maketitle`, and `\section{Introduction}`.
+  - Added **File → New Blank Document (`⌘N`)**, a top navigation toolbar **New** split button/menu, a **New Blank Document** action in the **Templates** sidebar tab, optional title-free creation in the **Academic Paper Setup Wizard (`⇧⌘N`)** (without injecting `biblatex`), and made **Minimal Blank Document** the default starter template when creating a new project in a connected GitHub repository.
+- **Alias `\emph` to `\textit` (`\let\emph\textit`)**:
+  - Added `isEmphAliasToTextitEnabled` and `toggleEmphToTextitAlias(_:)` in `DocumentViewModel` to cleanly insert or remove `\let\emph\textit` in the document preamble before `\begin{document}`.
+  - Added a **Command Aliases** section in the **Fonts & Typography** sidebar tab (`Add Alias` / `Remove`), an **Alias `\emph` to `\textit` (`\let\emph\textit`)** toggle in the **Typeset & LaTeX3** menu, an `alias-emph-textit` snippet in `LaTeXCatalog.snippets`, and `\textit`, `\let\emph\textit`, and dynamic `\let` alias parsing (`\emph → \textit`) in `LaTeXAutoCompleteEngine`.
+- Bumped application version to `0.3.3` (Build `8`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.3.3-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.3.2] — 2026-11-17
 
 ### Added & Improved

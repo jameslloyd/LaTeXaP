@@ -64,7 +64,14 @@ public struct PaperWizardSheetView: View {
         )
     }
 
+    private var isBlankTemplateSelected: Bool {
+        uiState.config.templateId == LaTeXCatalog.blankTemplate.id
+    }
+
     private var titleValidationError: String? {
+        if isBlankTemplateSelected {
+            return nil
+        }
         let trimmed = uiState.config.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if uiState.titleTouched && trimmed.isEmpty {
             return "Document title is required."
@@ -73,7 +80,10 @@ public struct PaperWizardSheetView: View {
     }
 
     private var isCreateDisabled: Bool {
-        uiState.config.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isBlankTemplateSelected {
+            return false
+        }
+        return uiState.config.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var selectedTemplate: LaTeXTemplate? {
@@ -123,7 +133,9 @@ public struct PaperWizardSheetView: View {
                                 let isSelected = uiState.config.templateId == template.id
                                 Button {
                                     uiState.config.templateId = template.id
-                                    if template.id.contains("apa") {
+                                    if template.id == LaTeXCatalog.blankTemplate.id {
+                                        uiState.config.doubleSpacing = false
+                                    } else if template.id.contains("apa") {
                                         uiState.config.bibliographyStyle = .apa
                                         uiState.config.doubleSpacing = true
                                     } else if template.id.contains("ieee") {

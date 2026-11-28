@@ -563,11 +563,25 @@ public enum LaTeXAutoCompleteEngine {
             insertText: "\\textbf{|}"
         ),
         LaTeXCompletionItem(
+            trigger: "\\textit",
+            signature: "{italic text}",
+            category: "text",
+            detail: "Italicized text",
+            insertText: "\\textit{|}"
+        ),
+        LaTeXCompletionItem(
             trigger: "\\emph",
             signature: "{emphasized}",
             category: "text",
             detail: "Emphasized (italic) text",
             insertText: "\\emph{|}"
+        ),
+        LaTeXCompletionItem(
+            trigger: "\\let\\emph\\textit",
+            signature: "",
+            category: "text",
+            detail: "Alias \\emph to \\textit so \\emph always renders as \\textit",
+            insertText: "\\let\\emph\\textit|"
         ),
         LaTeXCompletionItem(
             trigger: "\\texttt",
@@ -1150,7 +1164,7 @@ public enum LaTeXAutoCompleteEngine {
 
         // 1. xparse commands: \NewDocumentCommand{\foo}{ m O{default} }
         if let xparseRegex = try? NSRegularExpression(
-            pattern: #"\\(?:New|Provide|Declare|NewExpandable)DocumentCommand\s*\{?(\\[a-zA-Z0-9_@]+)\}?\s*\{([^}]*)\}"#
+            pattern: #"\\(?:New|Provide|Declare|Renew|NewExpandable)DocumentCommand\s*\{?(\\[a-zA-Z0-9_@]+)\}?\s*\{([^}]*)\}"#
         ) {
             let ns = source as NSString
             let matches = xparseRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
@@ -1174,6 +1188,29 @@ public enum LaTeXAutoCompleteEngine {
                         category: "user",
                         detail: "Document xparse command (\(argSpec))",
                         insertText: "\(cmd)\(braces)"
+                    )
+                )
+            }
+        }
+
+        // 1b. \let aliases: \let\aliasCmd\targetCmd
+        if let letRegex = try? NSRegularExpression(
+            pattern: #"\\let\s*\{?(\\[a-zA-Z@]+)\}?\s*=?\s*\{?(\\[a-zA-Z@]+)\}?"#
+        ) {
+            let ns = source as NSString
+            let matches = letRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+            for m in matches where m.numberOfRanges >= 3 {
+                let aliasCmd = ns.substring(with: m.range(at: 1))
+                let targetCmd = ns.substring(with: m.range(at: 2))
+                let takesBraceArg = ["\\textit", "\\textbf", "\\texttt", "\\textsc", "\\emph", "\\section", "\\subsection"].contains(targetCmd)
+                results.append(
+                    LaTeXCompletionItem(
+                        trigger: aliasCmd,
+                        displayTitle: aliasCmd,
+                        signature: "→ \(targetCmd)",
+                        category: "user",
+                        detail: "Document alias for \(targetCmd)",
+                        insertText: takesBraceArg ? "\(aliasCmd){|}" : "\(aliasCmd)|"
                     )
                 )
             }

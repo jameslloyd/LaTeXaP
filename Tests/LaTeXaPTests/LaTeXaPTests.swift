@@ -1021,11 +1021,37 @@ struct LaTeXaPTests {
         #expect(stats.pageCount == 4)
         #expect(stats.proseWordCount >= 12 && stats.proseWordCount <= 18)
 
-        // All 7 academic templates and 10 packages present
+        // All 7 academic templates + minimal-blank and 10 packages present
         let templateIDs = Set(LaTeXCatalog.templates.map(\.id))
-        for expectedID in ["apa7-student", "ieee-conference", "acm-article", "mla-essay", "stem-lab-report", "university-thesis", "beamer-slides"] {
+        for expectedID in ["minimal-blank", "apa7-student", "ieee-conference", "acm-article", "mla-essay", "stem-lab-report", "university-thesis", "beamer-slides"] {
             #expect(templateIDs.contains(expectedID))
         }
+
+        // Verify Overleaf-style minimal blank template structure and wizard generation
+        let blank = LaTeXCatalog.blankTemplate
+        #expect(blank.id == "minimal-blank")
+        #expect(blank.content.contains("\\documentclass{article}"))
+        #expect(blank.content.contains("\\usepackage{graphicx}"))
+        #expect(blank.content.contains("\\title{Untitled Document}"))
+        #expect(blank.content.contains("\\author{Author}"))
+        #expect(blank.content.contains("\\date{\\today}"))
+        #expect(blank.content.contains("\\maketitle"))
+        #expect(blank.content.contains("\\section{Introduction}"))
+
+        let blankWizardCfg = PaperSetupConfig(
+            templateId: "minimal-blank",
+            title: "",
+            author: "",
+            paperSize: .letterpaper,
+            baseFontSizePt: 11,
+            doubleSpacing: false,
+            anonymizedBlindReview: false
+        )
+        let generatedBlank = LaTeXCatalog.generateWizardDocument(from: blankWizardCfg)
+        #expect(generatedBlank.contains("\\documentclass[11pt,letterpaper]{article}"))
+        #expect(generatedBlank.contains("\\title{Untitled Document}"))
+        #expect(generatedBlank.contains("\\author{Author}"))
+        #expect(!generatedBlank.contains("biblatex"))
         let pkgNames = Set(LaTeXCatalog.commonPackages.map(\.package))
         for expectedPkg in ["biblatex", "natbib", "pgfplots", "subcaption", "setspace", "lineno", "apa7", "IEEEtran", "acmart", "mhchem"] {
             #expect(pkgNames.contains(expectedPkg))
@@ -1263,6 +1289,32 @@ struct LaTeXaPTests {
         if let q {
             let suggestions = LaTeXAutoCompleteEngine.suggestions(for: q, in: citeDoc, bibEntries: vm.bibEntries)
             #expect(suggestions.first?.trigger == "vaswani2017attention")
+        }
+
+        // 7. New Blank Document & \emph -> \textit alias toggles
+        vm.createNewBlankDocument()
+        #expect(vm.sourceText == LaTeXCatalog.blankTemplate.content)
+        #expect(!vm.isEmphAliasToTextitEnabled)
+
+        vm.toggleEmphToTextitAlias(true)
+        #expect(vm.isEmphAliasToTextitEnabled)
+        #expect(vm.sourceText.contains("\\let\\emph\\textit"))
+        if let aliasRange = vm.sourceText.range(of: "\\let\\emph\\textit"),
+           let beginDocRange = vm.sourceText.range(of: "\\begin{document}") {
+            #expect(aliasRange.lowerBound < beginDocRange.lowerBound)
+        }
+        let detectedAliases = LaTeXAutoCompleteEngine.extractDocumentDefinedCommands(from: vm.sourceText)
+        #expect(detectedAliases.contains(where: { $0.trigger == "\\emph" && $0.signature == "→ \\textit" }))
+
+        vm.toggleEmphToTextitAlias(false)
+        #expect(!vm.isEmphAliasToTextitEnabled)
+        #expect(!vm.sourceText.contains("\\let\\emph\\textit"))
+
+        if let aliasSnippet = LaTeXCatalog.snippets.first(where: { $0.id == "alias-emph-textit" }) {
+            vm.insertSnippet(aliasSnippet)
+            #expect(vm.isEmphAliasToTextitEnabled)
+            #expect(vm.sourceText.contains("\\let\\emph\\textit"))
+            vm.toggleEmphToTextitAlias(false)
         }
     }
 

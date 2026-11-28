@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.3.2"
-    static let build = "7"
+    static let version = "0.3.3"
+    static let build = "8"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -112,6 +112,11 @@ struct LaTeXaPApp: App {
             }
 
             CommandGroup(replacing: .newItem) {
+                Button("New Blank Document") {
+                    viewModel.createNewBlankDocument()
+                }
+                .keyboardShortcut("n", modifiers: [.command])
+
                 Button("New Academic Paper Wizard...") {
                     viewModel.showPaperWizardSheet = true
                 }
@@ -186,6 +191,14 @@ struct LaTeXaPApp: App {
                 .keyboardShortcut("l", modifiers: [.command, .shift])
 
                 Divider()
+
+                Toggle(
+                    "Alias \\emph to \\textit (\\let\\emph\\textit)",
+                    isOn: Binding(
+                        get: { viewModel.isEmphAliasToTextitEnabled },
+                        set: { viewModel.toggleEmphToTextitAlias($0) }
+                    )
+                )
 
                 Menu("Insert LaTeX3 (expl3 / xparse) Snippet") {
                     ForEach(LaTeXCatalog.snippets) { snippet in
