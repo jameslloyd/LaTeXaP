@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.3.3"
-    static let build = "8"
+    static let version = "0.3.4"
+    static let build = "9"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -93,6 +93,13 @@ struct LaTeXaPApp: App {
                 Button("Check for Updates...") {
                     viewModel.checkForUpdatesInteractively()
                 }
+                Toggle("Automatically Update to Latest Release", isOn: $viewModel.autoUpdateEnabled)
+                if let update = viewModel.availableUpdate {
+                    Button("Install Update v\(update.latestVersion) & Relaunch...") {
+                        viewModel.installAvailableUpdate()
+                    }
+                    .disabled(viewModel.isInstallingUpdate)
+                }
                 Button("GitHub Repository (jameslloyd/LaTeXaP)...") {
                     NSWorkspace.shared.open(AppMetadata.repoURL)
                 }
@@ -104,6 +111,13 @@ struct LaTeXaPApp: App {
                 }
                 Button("Check for Updates...") {
                     viewModel.checkForUpdatesInteractively()
+                }
+                Toggle("Automatically Update to Latest Release", isOn: $viewModel.autoUpdateEnabled)
+                if let update = viewModel.availableUpdate {
+                    Button("Install Update v\(update.latestVersion) & Relaunch...") {
+                        viewModel.installAvailableUpdate()
+                    }
+                    .disabled(viewModel.isInstallingUpdate)
                 }
                 Divider()
                 Button("LaTeXaP on GitHub (https://github.com/jameslloyd/LaTeXaP.git)") {

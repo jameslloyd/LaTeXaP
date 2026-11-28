@@ -19,7 +19,8 @@ public actor TectonicService {
             try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
             self.workspaceDir = base
         } else {
-            let base = FileManager.default.temporaryDirectory.appendingPathComponent("LaTeXaPStudioBuild", isDirectory: true)
+            let base = FileManager.default.temporaryDirectory
+                .appendingPathComponent("LaTeXaPStudioBuild-\(UUID().uuidString)", isDirectory: true)
             try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
             self.workspaceDir = base
         }
@@ -96,7 +97,10 @@ public actor TectonicService {
         let logFileURL = buildDir.appendingPathComponent("document.log")
         let synctexURL = buildDir.appendingPathComponent("document.synctex.gz")
 
-        // Remove stale PDF only if needed; keeping previous files in buildDir allows faster incremental reruns
+        // Remove stale auxiliary files (e.g. .aux/.bbl/.bcf from a previous biblatex or document class run)
+        for ext in ["aux", "bbl", "bcf", "blg", "log", "out", "run.xml", "toc", "lof", "lot"] {
+            try? FileManager.default.removeItem(at: buildDir.appendingPathComponent("document.\(ext)"))
+        }
         do {
             try source.write(to: texFileURL, atomically: true, encoding: .utf8)
         } catch {

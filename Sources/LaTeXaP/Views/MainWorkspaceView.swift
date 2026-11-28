@@ -203,9 +203,34 @@ public struct MainWorkspaceView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
-                if let update = viewModel.availableUpdate {
-                    Button {
-                        NSWorkspace.shared.open(update.htmlURL)
+                if viewModel.isInstallingUpdate {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.small)
+                        Text("Updating...")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.blue.opacity(0.14))
+                    .clipShape(Capsule())
+                    .help(viewModel.updateStatusMessage ?? "Downloading and installing update...")
+                } else if let update = viewModel.availableUpdate {
+                    Menu {
+                        Button {
+                            viewModel.installAvailableUpdate()
+                        } label: {
+                            Label("Install v\(update.latestVersion) & Relaunch Now", systemImage: "arrow.down.circle.fill")
+                        }
+
+                        Toggle("Automatically Update When New Release Detected", isOn: $viewModel.autoUpdateEnabled)
+
+                        Divider()
+
+                        Button {
+                            NSWorkspace.shared.open(update.htmlURL)
+                        } label: {
+                            Label("View Release Notes on GitHub...", systemImage: "safari")
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.down.circle.fill")
@@ -213,13 +238,10 @@ public struct MainWorkspaceView: View {
                             Text("Update v\(update.latestVersion)")
                                 .font(.caption.weight(.semibold))
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.blue.opacity(0.14))
-                        .clipShape(Capsule())
+                    } primaryAction: {
+                        viewModel.installAvailableUpdate()
                     }
-                    .buttonStyle(.plain)
-                    .help("LaTeXaP \(update.tagName) is available on GitHub — click to view release")
+                    .help("LaTeXaP \(update.tagName) is available — click to install & relaunch, or open menu for auto-update options")
                 }
 
                 Button {

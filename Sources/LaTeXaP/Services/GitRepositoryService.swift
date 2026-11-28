@@ -137,6 +137,7 @@ public actor GitRepositoryService {
         }
 
         try ensureStandardWorkspaceFilesIfMissing(in: repoURL, connection: connection)
+        try updateGitIgnore(in: repoURL, includePDFs: connection.includePDFsInCommits)
         let discovery = try discoverProjects(in: repoURL, defaultBranch: branch, repoFullName: connection.fullName)
         return (repoURL, discovery.manifest, discovery.looseTeXPaths, initialSyncState)
     }
@@ -494,6 +495,7 @@ public actor GitRepositoryService {
         try checkStagingSizeAndSymlinks(in: projectDir)
 
         let resolvedToken = effectiveToken(explicit: token, connection: connection)
+        try updateGitIgnore(in: repoURL, includePDFs: connection.includePDFsInCommits)
 
         // Check whether any real file or untracked metadata changed BEFORE bumping updatedAt timestamps
         let workingTreeStatus = try await runGit(

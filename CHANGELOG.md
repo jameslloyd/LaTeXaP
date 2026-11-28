@@ -2,6 +2,19 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.3.4] — 2026-11-28
+
+### Added & Fixed
+- **Include Compiled PDFs in GitHub Repository Commits**:
+  - Fixed an issue where enabling **"Include compiled PDFs in commits"** updated `.gitignore` but did not copy the rendered PDF from Tectonic's build workspace into the repository project directory (`projects/<slug>/main.pdf`).
+  - Added automatic PDF synchronization alongside the project's main `.tex` file on compilation, repository settings changes, custom commit popover preparation, and project commits (automatically compiling first if the `.tex` or `.bib` buffer changed since the last build).
+  - Isolated `TectonicService` temporary workspaces and cleaned stale auxiliary files (`.aux`, `.bbl`, `.bcf`, `.blg`) between runs.
+- **In-App Release Auto-Updater & One-Click Install**:
+  - Extended `UpdateCheckerService` and `DocumentViewModel` to download, verify, extract, and install `.zip` release bundles from GitHub Releases (`downloadAndInstallUpdate`), with an optional **"Automatically Update to Latest Release"** toggle in the app/help menus, update alert suppression button, and toolbar update menu.
+- Bumped application version to `0.3.4` (Build `9`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.3.4-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.3.3] — 2026-11-28
 
 ### Added & Improved

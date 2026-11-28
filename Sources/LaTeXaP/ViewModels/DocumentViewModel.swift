@@ -94,8 +94,18 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var tableCaptionText: String = "Empirical performance comparison."
     @Published public var tableLabelText: String = "tab:comparison"
 
-    // Non-intrusive GitHub release update notification state
+    // Non-intrusive GitHub release update notification & auto-update state
     @Published public var availableUpdate: AppReleaseUpdate?
+    @Published public var isInstallingUpdate: Bool = false
+    @Published public var updateStatusMessage: String?
+    @Published public var autoUpdateEnabled: Bool = false {
+        didSet {
+            userDefaults.set(autoUpdateEnabled, forKey: Self.autoUpdateEnabledDefaultsKey)
+            if autoUpdateEnabled, !oldValue, availableUpdate != nil, !isInstallingUpdate {
+                installAvailableUpdate()
+            }
+        }
+    }
 
     // MARK: - Academic Citations & Bibliography State (v0.2.0)
     @Published public var managedBibContent: String = "" {
@@ -172,6 +182,7 @@ public final class DocumentViewModel: ObservableObject {
     private static let editorFontNameDefaultsKey = "LaTeXaP.editorFontName"
     private static let editorFontSizeDefaultsKey = "LaTeXaP.editorFontSize"
     private static let autoCompileEnabledDefaultsKey = "LaTeXaP.autoCompileEnabled"
+    private static let autoUpdateEnabledDefaultsKey = "LaTeXaP.autoUpdateEnabled"
     private static let useLightEditorBackgroundDefaultsKey = "LaTeXaP.useLightEditorBackground"
     private static let rubricTargetsDefaultsKey = "LaTeXaP.rubricTargets"
     private static let proseSpellCheckEnabledKey = "LaTeXaP.proseSpellCheckEnabled"
@@ -192,6 +203,8 @@ public final class DocumentViewModel: ObservableObject {
     private var ignoredSpellingWords: Set<String> = []
     private var lastSavedSourceText: String = ""
     private var lastSavedBibContent: String = ""
+    private var lastCompiledSourceText: String?
+    private var lastCompiledBibContent: String?
 
     public init(
         initialTemplate: LaTeXTemplate = LaTeXCatalog.defaultTemplate,
@@ -228,6 +241,9 @@ public final class DocumentViewModel: ObservableObject {
         }
         if userDefaults.object(forKey: Self.autoCompileEnabledDefaultsKey) != nil {
             self.autoCompileEnabled = userDefaults.bool(forKey: Self.autoCompileEnabledDefaultsKey)
+        }
+        if userDefaults.object(forKey: Self.autoUpdateEnabledDefaultsKey) != nil {
+            self.autoUpdateEnabled = userDefaults.bool(forKey: Self.autoUpdateEnabledDefaultsKey)
         }
         if userDefaults.object(forKey: Self.useLightEditorBackgroundDefaultsKey) != nil {
             self.useLightEditorBackground = userDefaults.bool(forKey: Self.useLightEditorBackgroundDefaultsKey)
@@ -272,9 +288,51 @@ public final class DocumentViewModel: ObservableObject {
 
     public func checkForUpdatesSilently() {
         Task { [weak self] in
+            guard let self else { return }
             if let update = await UpdateCheckerService.checkForUpdate(currentVersion: AppMetadata.version) {
-                self?.availableUpdate = update
+                self.availableUpdate = update
+                if self.autoUpdateEnabled {
+                    await self.installUpdate(update, relaunch: true)
+                }
             }
+        }
+    }
+
+    public func installAvailableUpdate(relaunch: Bool = true) {
+        guard let update = availableUpdate, !isInstallingUpdate else { return }
+        Task { [weak self] in
+            await self?.installUpdate(update, relaunch: relaunch)
+        }
+    }
+
+    public func installUpdate(
+        _ update: AppReleaseUpdate,
+        targetAppURL: URL? = nil,
+        relaunch: Bool = true
+    ) async {
+        guard !isInstallingUpdate else { return }
+        isInstallingUpdate = true
+        updateStatusMessage = "Downloading LaTeXaP v\(update.latestVersion)..."
+        defer { isInstallingUpdate = false }
+
+        // Save any open file on disk before replacing and relaunching the app
+        if hasUnsavedBufferEdits, let existingURL = currentFileURL {
+            persistDocumentAndAssets(to: existingURL)
+        }
+
+        do {
+            _ = try await UpdateCheckerService.downloadAndInstallUpdate(
+                update,
+                targetAppURL: targetAppURL,
+                relaunch: relaunch
+            )
+            updateStatusMessage = "Installed LaTeXaP v\(update.latestVersion)."
+            if relaunch {
+                NSApplication.shared.terminate(nil)
+            }
+        } catch {
+            updateStatusMessage = error.localizedDescription
+            repoStatusMessage = error.localizedDescription
         }
     }
 
@@ -283,15 +341,26 @@ public final class DocumentViewModel: ObservableObject {
             guard let self else { return }
             let status = await UpdateCheckerService.checkForUpdateInteractive(currentVersion: AppMetadata.version)
             let alert = NSAlert()
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Automatically update to the latest version when a new release is detected"
+            alert.suppressionButton?.state = self.autoUpdateEnabled ? .on : .off
+
             switch status {
             case .updateAvailable(let update):
                 self.availableUpdate = update
                 alert.alertStyle = .informational
                 alert.messageText = "LaTeXaP v\(update.latestVersion) is Available"
-                alert.informativeText = "You are currently running LaTeXaP v\(AppMetadata.version). Release \(update.tagName) is available on GitHub."
-                alert.addButton(withTitle: "Download Update")
+                alert.informativeText = "You are currently running LaTeXaP v\(AppMetadata.version). Release \(update.tagName) is ready to install."
+                alert.addButton(withTitle: "Install & Relaunch")
+                alert.addButton(withTitle: "View on GitHub")
                 alert.addButton(withTitle: "Later")
-                if alert.runModal() == .alertFirstButtonReturn {
+                let response = alert.runModal()
+                if let suppState = alert.suppressionButton?.state {
+                    self.autoUpdateEnabled = (suppState == .on)
+                }
+                if response == .alertFirstButtonReturn {
+                    await self.installUpdate(update, relaunch: true)
+                } else if response == .alertSecondButtonReturn {
                     NSWorkspace.shared.open(update.htmlURL)
                 }
             case .upToDate(let current, let latestTag):
@@ -304,13 +373,20 @@ public final class DocumentViewModel: ObservableObject {
                 }
                 alert.addButton(withTitle: "OK")
                 alert.runModal()
+                if let suppState = alert.suppressionButton?.state {
+                    self.autoUpdateEnabled = (suppState == .on)
+                }
             case .failed(let message):
                 alert.alertStyle = .warning
                 alert.messageText = "Unable to Check for Updates"
                 alert.informativeText = message
                 alert.addButton(withTitle: "Open GitHub Releases")
                 alert.addButton(withTitle: "OK")
-                if alert.runModal() == .alertFirstButtonReturn {
+                let response = alert.runModal()
+                if let suppState = alert.suppressionButton?.state {
+                    self.autoUpdateEnabled = (suppState == .on)
+                }
+                if response == .alertFirstButtonReturn {
                     NSWorkspace.shared.open(UpdateCheckerService.releasesPageURL)
                 }
             }
@@ -412,6 +488,9 @@ public final class DocumentViewModel: ObservableObject {
         if result.success, let url = result.pdfURL {
             pdfURL = url
             pdfRevision += 1
+            lastCompiledSourceText = codeSnapshot
+            lastCompiledBibContent = managedBibContent
+            syncCompiledPDFToActiveProjectIfNeeded()
             synctexData = result.synctexData
             let pageCount = PDFDocument(url: url)?.pageCount ?? 1
             lastRenderedPageCount = pageCount
@@ -1684,6 +1763,13 @@ public final class DocumentViewModel: ObservableObject {
 
         if let repoURL = try? await gitRepositoryService.localRepositoryURL(for: repo) {
             try? await gitRepositoryService.updateGitIgnore(in: repoURL, includePDFs: includePDFsInCommits)
+            if includePDFsInCommits, let project = activeProject,
+               let paths = Self.validatedProjectFilePaths(in: repoURL, project: project) {
+                await ensureProjectPDFStagedIfNeeded(mainTexURL: paths.mainURL, repo: repo)
+            }
+            if let project = activeProject {
+                pendingProjectChanges = (try? await gitRepositoryService.changedFiles(in: repoURL, projectRelativePath: project.relativePath)) ?? []
+            }
         }
     }
 
@@ -1757,6 +1843,12 @@ public final class DocumentViewModel: ObservableObject {
                 persistConnectedRepos()
             }
             await openProjectFromActiveRepo(outcome.project)
+            if repo.includePDFsInCommits {
+                await saveAndCommitCurrentProject(
+                    customMessage: "Compile PDF for \(outcome.project.displayName)",
+                    pushImmediately: repo.autoPushOnSave
+                )
+            }
             repoStatusMessage = "Created project '\(outcome.project.displayName)'."
         } catch {
             gitSyncState = .failed(message: error.localizedDescription)
@@ -1929,6 +2021,7 @@ public final class DocumentViewModel: ObservableObject {
             }
             currentFileURL = paths.mainURL
             persistDocumentAndAssets(to: paths.mainURL, bibURL: paths.bibURL)
+            await ensureProjectPDFStagedIfNeeded(mainTexURL: paths.mainURL, repo: repo)
 
             let defaultMsg = GitHubWorkspaceValidator.defaultCommitMessage(projectName: project.displayName)
             let chosenMsg = (customMessage?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? defaultMsg
@@ -1992,6 +2085,7 @@ public final class DocumentViewModel: ObservableObject {
             }
             currentFileURL = paths.mainURL
             persistDocumentAndAssets(to: paths.mainURL, bibURL: paths.bibURL)
+            await ensureProjectPDFStagedIfNeeded(mainTexURL: paths.mainURL, repo: repo)
             pendingProjectChanges = try await gitRepositoryService.changedFiles(in: repoURL, projectRelativePath: project.relativePath)
             commitMessageDraft = GitHubWorkspaceValidator.defaultCommitMessage(projectName: project.displayName)
             commitPushImmediately = repo.autoPushOnSave
@@ -2130,6 +2224,49 @@ public final class DocumentViewModel: ObservableObject {
         } catch {
             gitSyncState = .failed(message: error.localizedDescription)
             repoStatusMessage = error.localizedDescription
+        }
+    }
+
+    private func syncCompiledPDFToActiveProjectIfNeeded() {
+        guard let repo = activeRepo,
+              repo.includePDFsInCommits,
+              activeProject != nil,
+              let mainTexURL = currentFileURL else {
+            return
+        }
+        copyBuiltPDFAlongsideTexFile(mainTexURL)
+    }
+
+    private func ensureProjectPDFStagedIfNeeded(mainTexURL: URL, repo: GitHubRepoConnection) async {
+        guard repo.includePDFsInCommits else { return }
+        let fm = FileManager.default
+        let isPDFCurrent = (lastCompiledSourceText == sourceText) &&
+            (lastCompiledBibContent == managedBibContent) &&
+            (pdfURL.map { fm.fileExists(atPath: $0.path) } ?? false)
+        if !isPDFCurrent {
+            await compileNow()
+        }
+        copyBuiltPDFAlongsideTexFile(mainTexURL)
+    }
+
+    private func copyBuiltPDFAlongsideTexFile(_ mainTexURL: URL) {
+        let fm = FileManager.default
+        guard let builtPDF = pdfURL,
+              builtPDF.isFileURL,
+              !Self.isSymbolicLinkPath(builtPDF),
+              fm.fileExists(atPath: builtPDF.path) else {
+            return
+        }
+        let targetPDFURL = mainTexURL.deletingPathExtension().appendingPathExtension("pdf").standardizedFileURL
+        let parentDir = targetPDFURL.deletingLastPathComponent().standardizedFileURL
+        guard targetPDFURL.isFileURL,
+              !Self.isSymbolicLinkPath(parentDir),
+              !Self.isSymbolicLinkPath(targetPDFURL) else {
+            return
+        }
+        if let pdfData = try? Data(contentsOf: builtPDF),
+           Int64(pdfData.count) <= GitHubWorkspaceValidator.maxGitHubTrackedFileBytes {
+            try? pdfData.write(to: targetPDFURL, options: .atomic)
         }
     }
 

@@ -240,7 +240,13 @@ struct LaTeXaPTests {
         {
           "tag_name": "v0.2.0",
           "html_url": "https://github.com/jameslloyd/LaTeXaP/releases/tag/v0.2.0",
-          "draft": false
+          "draft": false,
+          "assets": [
+            {
+              "name": "LaTeXaP-macOS.zip",
+              "browser_download_url": "https://github.com/jameslloyd/LaTeXaP/releases/download/v0.2.0/LaTeXaP-macOS.zip"
+            }
+          ]
         }
         """.data(using: .utf8)!
 
@@ -248,6 +254,13 @@ struct LaTeXaPTests {
         #expect(update != nil)
         #expect(update?.latestVersion == "0.2.0")
         #expect(update?.tagName == "v0.2.0")
+        #expect(update?.downloadURL.absoluteString == "https://github.com/jameslloyd/LaTeXaP/releases/download/v0.2.0/LaTeXaP-macOS.zip")
+
+        // Verify download URL security allowlist
+        #expect(UpdateCheckerService.isAllowedDownloadURL(URL(string: "https://github.com/jameslloyd/LaTeXaP/releases/download/v0.3.3/LaTeXaP-macOS.zip")!))
+        #expect(UpdateCheckerService.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/github-production-release-asset/123")!))
+        #expect(!UpdateCheckerService.isAllowedDownloadURL(URL(string: "http://github.com/jameslloyd/LaTeXaP/releases/download/v0.3.3/LaTeXaP-macOS.zip")!))
+        #expect(!UpdateCheckerService.isAllowedDownloadURL(URL(string: "https://evil.example.com/LaTeXaP-macOS.zip")!))
 
         let noUpdate = UpdateCheckerService.parseReleaseJSON(data: sampleReleaseJSON, currentVersion: "0.2.0")
         #expect(noUpdate == nil)
@@ -271,6 +284,91 @@ struct LaTeXaPTests {
         }
         """.data(using: .utf8)!
         #expect(UpdateCheckerService.evaluateReleaseJSON(data: draftJSON, currentVersion: "0.1.2") == .upToDate(currentVersion: "0.1.2", latestTag: nil))
+    }
+
+    @Test @MainActor func autoUpdateBundleExtractionSwapAndPersistence() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("LaTeXaPAutoUpdateTests-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPAutoUpdateSuite.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? fm.removeItem(at: tempRoot)
+        }
+
+        // 1. Verify autoUpdateEnabled persistence on DocumentViewModel
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        let vm1 = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        #expect(!vm1.autoUpdateEnabled)
+        vm1.autoUpdateEnabled = true
+
+        let vm2 = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        #expect(vm2.autoUpdateEnabled)
+
+        // 2. Build a mock v0.3.4 LaTeXaP.app bundle, zip it with ditto, and test installUpdateFromZip
+        let sourceBundleDir = tempRoot.appendingPathComponent("SourcePayload", isDirectory: true)
+        let newApp = sourceBundleDir.appendingPathComponent("LaTeXaP.app", isDirectory: true)
+        let newMacOS = newApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try fm.createDirectory(at: newMacOS, withIntermediateDirectories: true)
+        try "#!/bin/sh\necho v0.3.4".write(to: newMacOS.appendingPathComponent("LaTeXaP"), atomically: true, encoding: .utf8)
+        try "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>0.3.4</string></dict></plist>"
+            .write(to: newApp.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+
+        let zipURL = tempRoot.appendingPathComponent("LaTeXaP-update.zip")
+        let dittoZip = Process()
+        dittoZip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        dittoZip.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", newApp.path, zipURL.path]
+        try dittoZip.run()
+        dittoZip.waitUntilExit()
+        #expect(dittoZip.terminationStatus == 0)
+
+        // Existing older target app bundle to be replaced
+        let installDir = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        let targetApp = installDir.appendingPathComponent("LaTeXaP.app", isDirectory: true)
+        let oldMacOS = targetApp.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try fm.createDirectory(at: oldMacOS, withIntermediateDirectories: true)
+        try "OLD_BINARY".write(to: oldMacOS.appendingPathComponent("LaTeXaP"), atomically: true, encoding: .utf8)
+
+        let installedURL = try UpdateCheckerService.installUpdateFromZip(
+            zipURL: zipURL,
+            targetAppURL: targetApp,
+            relaunch: false
+        )
+        #expect(installedURL == targetApp.standardizedFileURL)
+        let updatedPlist = try String(contentsOf: targetApp.appendingPathComponent("Contents/Info.plist"), encoding: .utf8)
+        #expect(updatedPlist.contains("0.3.4"))
+        let updatedBin = try String(contentsOf: targetApp.appendingPathComponent("Contents/MacOS/LaTeXaP"), encoding: .utf8)
+        #expect(updatedBin.contains("v0.3.4"))
+
+        // 3. Invalid zip without LaTeXaP.app throws invalidAppBundle
+        let emptyDir = tempRoot.appendingPathComponent("EmptyPayload", isDirectory: true)
+        try fm.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        try "hello".write(to: emptyDir.appendingPathComponent("readme.txt"), atomically: true, encoding: .utf8)
+        let badZipURL = tempRoot.appendingPathComponent("bad.zip")
+        let badDitto = Process()
+        badDitto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        badDitto.arguments = ["-c", "-k", emptyDir.path, badZipURL.path]
+        try badDitto.run()
+        badDitto.waitUntilExit()
+
+        #expect(throws: UpdateInstallError.self) {
+            _ = try UpdateCheckerService.installUpdateFromZip(
+                zipURL: badZipURL,
+                targetAppURL: targetApp,
+                relaunch: false
+            )
+        }
     }
 
     // MARK: - Custom Fonts Tests
@@ -1957,10 +2055,16 @@ struct LaTeXaPTests {
             #expect(backupText.contains("Remote collaborator proof version."))
         }
 
-        // 7. Update repo settings & delete one project cleanly
+        // 7. Update repo settings & verify compiled PDF is staged and committed when includePDFsInCommits == true
         await vm.updateActiveRepoSettings(autoPushOnSave: false, includePDFsInCommits: true)
         #expect(vm.activeRepo?.autoPushOnSave == false)
         #expect(vm.commitPushImmediately == false)
+        if TectonicService.locateTectonicBinary() != nil, let activeRepo = vm.activeRepo {
+            let localRepoURL = try await gitService.localRepositoryURL(for: activeRepo)
+            let pdfInProject = localRepoURL.appendingPathComponent("projects/cs229-final-paper/main.pdf")
+            #expect(FileManager.default.fileExists(atPath: pdfInProject.path))
+            #expect(vm.pendingProjectChanges.contains(where: { $0.relativePath == "projects/cs229-final-paper/main.pdf" }))
+        }
 
         if let physLab = projectB {
             await vm.deleteProjectFromActiveRepo(physLab)
@@ -1969,11 +2073,14 @@ struct LaTeXaPTests {
 
         // 8. Large (>64 KB) commit diff does not deadlock pipe reader (#68 Item 2)
         let bigLine = String(repeating: "A", count: 85_000)
-        vm.sourceText = "\\documentclass{article}\n\\begin{document}\n%\(bigLine)\n\\end{document}\n"
+        vm.sourceText = "\\documentclass{article}\n\\begin{document}\nTheorem 3 PDF commit check.\n%\(bigLine)\n\\end{document}\n"
         await vm.saveAndCommitCurrentProject(customMessage: "Large diff pipe test", pushImmediately: true)
         if let bigCommit = vm.projectCommitHistory.first {
             let bigDiff = await vm.previewDiffAtCommit(bigCommit)
             #expect(bigDiff.count > 70_000)
+            if TectonicService.locateTectonicBinary() != nil {
+                #expect(bigCommit.changedFiles.contains("projects/cs229-final-paper/main.pdf"))
+            }
         }
 
         // 9. Paper Setup Wizard & disconnectRepo clear activeProject and currentFileURL (#69 Item 2)
