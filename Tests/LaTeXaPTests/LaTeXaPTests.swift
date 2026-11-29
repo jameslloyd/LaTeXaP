@@ -2232,4 +2232,141 @@ struct LaTeXaPTests {
             _ = try await service.discoverProjects(in: symRepoDir)
         }
     }
+
+    @Test @MainActor func gitHubBackgroundSyncAndDataSafetyGuards() async throws {
+        guard let gitBin = GitRepositoryService.locateGitBinary() else {
+            return
+        }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPBackgroundSync-\(UUID().uuidString)", isDirectory: true)
+        let bareRemote = tempRoot.appendingPathComponent("remote.git", isDirectory: true)
+        let collabClone = tempRoot.appendingPathComponent("collab", isDirectory: true)
+        let reposRoot = tempRoot.appendingPathComponent("Repos", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        let tempFigs = tempRoot.appendingPathComponent("TempFigs", isDirectory: true)
+        try FileManager.default.createDirectory(at: bareRemote, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: reposRoot, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPBackgroundSync.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        func runGit(_ args: [String], in dir: URL) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: gitBin)
+            p.currentDirectoryURL = dir
+            p.arguments = args
+            try p.run()
+            p.waitUntilExit()
+            #expect(p.terminationStatus == 0, "git \(args.joined(separator: " ")) failed")
+        }
+
+        try runGit(["init", "--bare", "-b", "main"], in: bareRemote)
+
+        let gitService = GitRepositoryService(
+            repositoriesRootDirectory: reposRoot,
+            credentialStore: InMemoryGitCredentialStore(),
+            allowLocalTestBareRemotes: true
+        )
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.defaultTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            tempFiguresDirectory: tempFigs,
+            compileOnInit: false,
+            gitRepositoryService: gitService,
+            gitCredentialStore: InMemoryGitCredentialStore()
+        )
+        vm.autoCompileEnabled = false
+
+        await vm.connectGitHubRepository(
+            remoteURL: bareRemote.path,
+            branch: "main",
+            authMethod: .sshKey,
+            token: nil,
+            autoPushOnSave: true,
+            includePDFsInCommits: false
+        )
+        let initialTemplate = LaTeXTemplate(
+            id: "sync-test",
+            name: "Sync Test",
+            subtitle: "Sync test template",
+            icon: "doc",
+            category: "Test",
+            content: "\\documentclass{article}\n\\begin{document}\nLine 1: Intro\n\nLine 2: Body\n\nLine 3: Conclusion\n\\end{document}\n"
+        )
+        await vm.createProjectInActiveRepo(
+            displayName: "Sync Paper",
+            customSlug: "sync-paper",
+            template: initialTemplate,
+            importCurrentDocument: false
+        )
+        #expect(vm.activeProject?.slug == "sync-paper")
+        #expect(!vm.hasUnsavedBufferEdits)
+
+        // Clone a collaborator working copy from the bare remote
+        try runGit(["clone", "--branch", "main", bareRemote.path, collabClone.path], in: tempRoot)
+        try runGit(["config", "user.name", "Collaborator"], in: collabClone)
+        try runGit(["config", "user.email", "collab@example.com"], in: collabClone)
+
+        let collabMain = collabClone.appendingPathComponent("projects/sync-paper/main.tex")
+        let collabBib = collabClone.appendingPathComponent("projects/sync-paper/references.bib")
+
+        // 1. Collaborator pushes an update while LaTeXaP is clean -> background fetch auto fast-forwards & reloads
+        try "\\documentclass{article}\n\\begin{document}\nLine 1: Intro updated by collaborator\n\nLine 2: Body\n\nLine 3: Conclusion\n\\end{document}\n"
+            .write(to: collabMain, atomically: true, encoding: .utf8)
+        try runGit(["add", "projects/sync-paper/main.tex"], in: collabClone)
+        try runGit(["commit", "-m", "Collab intro update"], in: collabClone)
+        try runGit(["push", "origin", "main"], in: collabClone)
+
+        await vm.checkForRemoteUpdates(force: true)
+        #expect(vm.remoteBehindCommitCount == 0)
+        #expect(vm.sourceText.contains("Intro updated by collaborator"))
+        #expect(!vm.hasUnsavedBufferEdits)
+
+        // 2. Collaborator pushes another update while user has UNSAVED edits -> background fetch does NOT overwrite buffer, sets behindCount == 1
+        vm.sourceText = "\\documentclass{article}\n\\begin{document}\nLine 1: Intro updated by collaborator\n\nLine 2: Body\n\nLine 3: Unsaved local conclusion\n\\end{document}\n"
+        #expect(vm.hasUnsavedBufferEdits)
+
+        try "\\documentclass{article}\n\\begin{document}\nLine 1: Second collaborator intro edit\n\nLine 2: Body\n\nLine 3: Conclusion\n\\end{document}\n"
+            .write(to: collabMain, atomically: true, encoding: .utf8)
+        try runGit(["add", "projects/sync-paper/main.tex"], in: collabClone)
+        try runGit(["commit", "-m", "Second collab intro edit"], in: collabClone)
+        try runGit(["push", "origin", "main"], in: collabClone)
+
+        await vm.checkForRemoteUpdates(force: true)
+        #expect(vm.remoteBehindCommitCount == 1)
+        #expect(vm.sourceText.contains("Unsaved local conclusion"))
+        #expect(vm.hasUnsavedBufferEdits)
+
+        // 3. Manual Sync while dirty preserves unsaved local edits via --autostash AND merges remote edit
+        await vm.syncActiveRepository()
+        #expect(vm.remoteBehindCommitCount == 0)
+        #expect(vm.sourceText.contains("Second collaborator intro edit"))
+        #expect(vm.sourceText.contains("Unsaved local conclusion"))
+        #expect(vm.hasUnsavedBufferEdits)
+
+        // Commit the preserved local edit so both clones are aligned
+        await vm.saveAndCommitCurrentProject(customMessage: "Commit preserved local conclusion", pushImmediately: true)
+        #expect(!vm.hasUnsavedBufferEdits)
+
+        // 4. Collaborator pushes a references.bib update; user edits main.tex and presses Save & Commit ->
+        // pushWithRebaseRecovery merges cleanly and ViewModel reloads managedBibContent from disk
+        try runGit(["pull", "--rebase", "origin", "main"], in: collabClone)
+        try "@article{collab2026,\n  author = {Collab, A.},\n  title = {Remote Bib Entry},\n  year = {2026}\n}\n"
+            .write(to: collabBib, atomically: true, encoding: .utf8)
+        try runGit(["add", "projects/sync-paper/references.bib"], in: collabClone)
+        try runGit(["commit", "-m", "Add remote bib entry"], in: collabClone)
+        try runGit(["push", "origin", "main"], in: collabClone)
+
+        vm.sourceText = vm.sourceText.replacingOccurrences(of: "Line 2: Body", with: "Line 2: Updated body before rebase")
+        await vm.saveAndCommitCurrentProject(customMessage: "Local body edit", pushImmediately: true)
+        #expect(!vm.isInGitConflictState)
+        #expect(vm.sourceText.contains("Updated body before rebase"))
+        #expect(vm.managedBibContent.contains("collab2026"))
+        #expect(!vm.hasUnsavedBufferEdits)
+    }
 }

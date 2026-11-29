@@ -71,6 +71,9 @@ public struct MainWorkspaceView: View {
                 if viewModel.isInGitConflictState {
                     gitConflictBanner
                     Divider()
+                } else if viewModel.remoteBehindCommitCount > 0 {
+                    remoteUpdatesBanner(behindCount: viewModel.remoteBehindCommitCount)
+                    Divider()
                 }
 
                 if let exportMessage = viewModel.submissionExportMessage {
@@ -513,6 +516,32 @@ public struct MainWorkspaceView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color.orange.opacity(0.14))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func remoteUpdatesBanner(behindCount: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                .foregroundStyle(.blue)
+            Text(
+                viewModel.hasUnsavedBufferEdits
+                    ? "GitHub has \(behindCount) new commit\(behindCount == 1 ? "" : "s"). Pull & Sync will preserve your unsaved edits."
+                    : "GitHub has \(behindCount) new commit\(behindCount == 1 ? "" : "s") available on \(viewModel.activeRepo?.branch ?? "main")."
+            )
+            .font(.caption.weight(.medium))
+            .lineLimit(2)
+            Spacer()
+            Button("Pull & Sync") {
+                Task { await viewModel.syncActiveRepository() }
+            }
+            .controlSize(.small)
+            .buttonStyle(.borderedProminent)
+            .disabled(viewModel.gitSyncState.isBusy)
+            .accessibilityLabel("Pull and sync remote commits from GitHub")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.blue.opacity(0.10))
         .accessibilityElement(children: .contain)
     }
 

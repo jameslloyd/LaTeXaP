@@ -644,6 +644,94 @@ public actor GitRepositoryService {
         }
     }
 
+    /// Lightweight, read-only background check that runs `git fetch` without touching the working tree.
+    public func fetchRemoteStatus(
+        in repoURL: URL,
+        branch: String,
+        token: String?,
+        authMethod: GitAuthMethod,
+        lastSyncedAt: Date? = nil
+    ) async -> GitSyncState {
+        guard let validBranch = GitHubWorkspaceValidator.validatedBranchName(branch) else {
+            return .failed(message: "Invalid branch name '\(branch)'.")
+        }
+
+        do {
+            let fetchRes = try await runGit(
+                arguments: ["fetch", "origin", "--", validBranch],
+                in: repoURL,
+                authMethod: authMethod,
+                token: token,
+                allowNonZeroExit: true
+            )
+            if fetchRes.exitCode != 0 {
+                let err = fetchRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isOfflineNetworkError(err) {
+                    let counts = await aheadBehindCounts(in: repoURL, branch: validBranch)
+                    if counts.ahead > 0 {
+                        return .offlinePendingPush(aheadCount: counts.ahead)
+                    }
+                    return .idle(aheadCount: 0, behindCount: counts.behind, lastSync: lastSyncedAt)
+                }
+                if isAuthenticationError(err) {
+                    return .failed(message: "Authentication failed for GitHub. Update your token or sign in with gh CLI.")
+                }
+                if !err.localizedCaseInsensitiveContains("couldn't find remote ref") {
+                    return .failed(message: err.isEmpty ? "Fetch failed." : err)
+                }
+            }
+
+            let counts = await aheadBehindCounts(in: repoURL, branch: validBranch)
+            return .idle(aheadCount: counts.ahead, behindCount: counts.behind, lastSync: lastSyncedAt)
+        } catch {
+            return .failed(message: error.localizedDescription)
+        }
+    }
+
+    /// Fast-forwards the local branch only when the working tree is completely clean and there are no unpushed local commits.
+    public func fastForwardIfClean(
+        in repoURL: URL,
+        branch: String,
+        token: String?,
+        authMethod: GitAuthMethod,
+        lastSyncedAt: Date? = nil
+    ) async -> (updated: Bool, syncState: GitSyncState) {
+        guard let validBranch = GitHubWorkspaceValidator.validatedBranchName(branch) else {
+            return (false, .failed(message: "Invalid branch name '\(branch)'."))
+        }
+
+        do {
+            let statusRes = try await runGit(
+                arguments: ["status", "--porcelain=v1", "-uall"],
+                in: repoURL,
+                authMethod: .sshKey,
+                token: nil,
+                allowNonZeroExit: true
+            )
+            let counts = await aheadBehindCounts(in: repoURL, branch: validBranch)
+            let isClean = statusRes.exitCode == 0 && statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard isClean, counts.ahead == 0, counts.behind > 0 else {
+                return (false, .idle(aheadCount: counts.ahead, behindCount: counts.behind, lastSync: lastSyncedAt))
+            }
+
+            let pullRes = try await runGit(
+                arguments: ["pull", "--ff-only", "origin", validBranch],
+                in: repoURL,
+                authMethod: authMethod,
+                token: token,
+                allowNonZeroExit: true
+            )
+            if pullRes.exitCode == 0 {
+                return (true, .idle(aheadCount: 0, behindCount: 0, lastSync: Date()))
+            }
+
+            let updatedCounts = await aheadBehindCounts(in: repoURL, branch: validBranch)
+            return (false, .idle(aheadCount: updatedCounts.ahead, behindCount: updatedCounts.behind, lastSync: lastSyncedAt))
+        } catch {
+            return (false, .failed(message: error.localizedDescription))
+        }
+    }
+
     // MARK: - Conflict Resolution
 
     public func resolveConflict(

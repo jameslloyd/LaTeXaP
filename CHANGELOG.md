@@ -2,9 +2,17 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
-## [0.3.4] — 2026-11-28
+## [0.3.4] — 2026-11-29
 
 ### Added & Fixed
+- **Background GitHub Sync, Remote Updates Banner & Data-Safety Guards**:
+  - Added lightweight, read-only background `git fetch` (`GitRepositoryService.fetchRemoteStatus`) triggered on app launch, every 90 seconds, and on app focus (`NSApplication.didBecomeActiveNotification`, debounced).
+  - Added automatic fast-forward (`GitRepositoryService.fastForwardIfClean`) when the remote is ahead and the local workspace has no unsaved edits or unpushed commits, seamlessly reloading the active project.
+  - Added a non-intrusive **Remote Updates** banner in `MainWorkspaceView` whenever the remote is ahead while local edits or commits exist, with a one-click **Pull & Sync** action.
+  - Hardened **Save & Commit (`⌘S` / `⌥⌘S`)** to automatically reload `sourceText` and `managedBibContent` from disk (and recompile) when `pushWithRebaseRecovery` cleanly merges remote changes during a push.
+  - Hardened **Sync Now (`⇧⌘G`)** to flush unsaved in-memory edits to disk before pulling so `git pull --rebase --autostash` preserves uncommitted work instead of overwriting it.
+- **Material Design 3 App Icon**:
+  - Replaced the previous glassmorphic icon with a clean, front-facing **Material Design 3** macOS app icon (`Resources/AppIcon-1024.png` and `Resources/AppIcon.icns`) featuring a layered Material paper sheet, Material Teal dog-ear fold, Material Indigo tonal background, and crisp classic serif `TeX` mark.
 - **Include Compiled PDFs in GitHub Repository Commits**:
   - Fixed an issue where enabling **"Include compiled PDFs in commits"** updated `.gitignore` but did not copy the rendered PDF from Tectonic's build workspace into the repository project directory (`projects/<slug>/main.pdf`).
   - Added automatic PDF synchronization alongside the project's main `.tex` file on compilation, repository settings changes, custom commit popover preparation, and project commits (automatically compiling first if the `.tex` or `.bib` buffer changed since the last build).

@@ -366,6 +366,21 @@ stateDiagram-v2
     Idle --> Disconnected : "Disconnect Repo"
 ```
 
+### 6.4 Background Sync & Direct-Repo Data-Safety Guards (`v0.3.4`)
+
+To keep LaTeXaP safely synchronized when collaborators or external Git tools push directly to the remote repository:
+
+1. **Read-Only Background Fetch (`GitRepositoryService.fetchRemoteStatus`)**:
+   - Triggered on app launch (`restoreActiveRepoOnLaunch`), on a 90-second background loop, and on `NSApplication.didBecomeActiveNotification` (debounced at 10 seconds).
+   - Runs `git fetch origin -- <branch>` without touching the working tree and updates `GitSyncState.idle(aheadCount:behindCount:lastSync:)`.
+2. **Safe Auto Fast-Forward (`GitRepositoryService.fastForwardIfClean`)**:
+   - When `behind > 0`, `ahead == 0`, `!hasUnsavedBufferEdits`, and `git status --porcelain=v1 -uall` is clean, runs `git pull --ff-only` and seamlessly reloads the active project.
+   - Otherwise, leaves the editor untouched and surfaces a non-intrusive **Remote Updates** banner in `MainWorkspaceView` (`remoteBehindCommitCount > 0`) with a one-click **Pull & Sync** button.
+3. **Reload-After-Rebase on Save (`⌘S` / `⌥⌘S`)**:
+   - After `commitProjectChanges` completes, `DocumentViewModel.saveAndCommitCurrentProject` compares on-disk `main.tex` and `references.bib` against the in-memory editor buffers. If `pushWithRebaseRecovery` merged remote edits cleanly, it reloads the updated files and triggers a recompile when `autoCompileEnabled` is active.
+4. **Unsaved-Edit Preservation on Sync (`⇧⌘G`)**:
+   - Before calling `syncRepository`, `DocumentViewModel.syncActiveRepository` flushes any unsaved in-memory edits to disk so `git pull --rebase --autostash` preserves them across the rebase and restores `hasUnsavedBufferEdits = true` if uncommitted changes remain afterward.
+
 ---
 
 ## 7. Security & Credential Architecture

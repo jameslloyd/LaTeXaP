@@ -205,6 +205,11 @@ public final class DocumentViewModel: ObservableObject {
     private var lastSavedBibContent: String = ""
     private var lastCompiledSourceText: String?
     private var lastCompiledBibContent: String?
+    private var backgroundSyncTask: Task<Void, Never>?
+    private var appActiveObserver: NSObjectProtocol?
+    private var lastBackgroundFetchAt: Date?
+    private let backgroundFetchIntervalSeconds: TimeInterval = 90
+    private let focusFetchDebounceSeconds: TimeInterval = 10
 
     public init(
         initialTemplate: LaTeXTemplate = LaTeXCatalog.defaultTemplate,
@@ -283,6 +288,14 @@ public final class DocumentViewModel: ObservableObject {
                 await compileNow()
             }
             checkForUpdatesSilently()
+            startBackgroundGitSyncMonitoring()
+        }
+    }
+
+    deinit {
+        backgroundSyncTask?.cancel()
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -1581,6 +1594,13 @@ public final class DocumentViewModel: ObservableObject {
         return false
     }
 
+    public var remoteBehindCommitCount: Int {
+        if case .idle(_, let behind, _) = gitSyncState {
+            return behind
+        }
+        return 0
+    }
+
     public var defaultCommitMessagePreview: String {
         GitHubWorkspaceValidator.defaultCommitMessage(projectName: activeProject?.displayName ?? "Project")
     }
@@ -2051,11 +2071,30 @@ public final class DocumentViewModel: ObservableObject {
                 repoFullName: repo.fullName
             )
             repoProjects = discovery.manifest.projects
+            looseRepoTeXFiles = discovery.looseTeXPaths
             if let updatedProj = repoProjects.first(where: { $0.slug == project.slug }) {
                 activeProject = updatedProj
             }
+
+            // Reload from disk if pushWithRebaseRecovery merged remote edits into the open project
+            var reloadedFromRebase = false
+            if !isInGitConflictState {
+                let diskMain = (try? String(contentsOf: paths.mainURL, encoding: .utf8)) ?? sourceText
+                let diskBib = (try? String(contentsOf: paths.bibURL, encoding: .utf8)) ?? managedBibContent
+                if diskMain != sourceText || diskBib != managedBibContent {
+                    managedBibContent = diskBib
+                    sourceText = diskMain
+                    markSavedStateClean()
+                    reloadedFromRebase = true
+                }
+            }
+
             pendingProjectChanges = (try? await gitRepositoryService.changedFiles(in: repoURL, projectRelativePath: project.relativePath)) ?? []
             await loadProjectCommitHistory()
+
+            if reloadedFromRebase, autoCompileEnabled, !isInGitConflictState {
+                await compileNow()
+            }
 
             if result.committed {
                 lastCommitSummary = chosenMsg
@@ -2063,6 +2102,8 @@ public final class DocumentViewModel: ObservableObject {
                     repoStatusMessage = "Saved & committed locally (offline, push pending)."
                 } else if case .conflict = result.syncState {
                     repoStatusMessage = "Commit saved locally, but remote changes caused a merge conflict."
+                } else if reloadedFromRebase {
+                    repoStatusMessage = "Committed \"\(chosenMsg)\" and merged remote updates."
                 } else {
                     repoStatusMessage = "Committed \"\(chosenMsg)\"."
                 }
@@ -2100,6 +2141,16 @@ public final class DocumentViewModel: ObservableObject {
         gitSyncState = .syncing(status: "Syncing with GitHub...")
         do {
             let repoURL = try await gitRepositoryService.localRepositoryURL(for: repo)
+            let hadUnsavedEdits = hasUnsavedBufferEdits
+            if hadUnsavedEdits,
+               let project = activeProject,
+               let paths = Self.validatedProjectFilePaths(in: repoURL, project: project) {
+                // Flush unsaved editor edits to disk first so `git pull --rebase --autostash`
+                // preserves them across the pull instead of discarding in-memory work.
+                currentFileURL = paths.mainURL
+                persistDocumentAndAssets(to: paths.mainURL, bibURL: paths.bibURL)
+            }
+
             let token = effectiveStoredToken(for: repo)
             let state = await gitRepositoryService.syncRepository(
                 in: repoURL,
@@ -2108,6 +2159,7 @@ public final class DocumentViewModel: ObservableObject {
                 authMethod: repo.authMethod
             )
             gitSyncState = state
+            lastBackgroundFetchAt = Date()
             if case .idle(_, _, let syncedAt) = state, let syncedAt {
                 repo.lastSyncedAt = syncedAt
                 upsertConnectedRepo(repo)
@@ -2124,10 +2176,115 @@ public final class DocumentViewModel: ObservableObject {
             if let currentSlug = activeProject?.slug,
                let refreshedProj = repoProjects.first(where: { $0.slug == currentSlug }) {
                 await openProjectFromActiveRepo(refreshedProj)
+                if hadUnsavedEdits && !pendingProjectChanges.isEmpty {
+                    // Unsaved edits were preserved via --autostash and remain uncommitted on disk.
+                    hasUnsavedBufferEdits = true
+                    repoStatusMessage = "Synced with GitHub and preserved your uncommitted local edits."
+                }
             }
         } catch {
             gitSyncState = .failed(message: error.localizedDescription)
             repoStatusMessage = error.localizedDescription
+        }
+    }
+
+    /// Lightweight background check that fetches remote refs without modifying the working tree.
+    /// If the remote is ahead and there are no unsaved edits or unpushed local commits, fast-forwards automatically.
+    public func checkForRemoteUpdates(force: Bool = false) async {
+        guard var repo = activeRepo else { return }
+        guard !gitSyncState.isBusy, !isInGitConflictState else { return }
+        if !force,
+           let lastFetch = lastBackgroundFetchAt,
+           Date().timeIntervalSince(lastFetch) < focusFetchDebounceSeconds {
+            return
+        }
+        lastBackgroundFetchAt = Date()
+
+        do {
+            let repoURL = try await gitRepositoryService.localRepositoryURL(for: repo)
+            let token = effectiveStoredToken(for: repo)
+            let fetchedState = await gitRepositoryService.fetchRemoteStatus(
+                in: repoURL,
+                branch: repo.branch,
+                token: token,
+                authMethod: repo.authMethod,
+                lastSyncedAt: repo.lastSyncedAt
+            )
+
+            guard activeRepo?.id == repo.id, !gitSyncState.isBusy, !isInGitConflictState else { return }
+
+            switch fetchedState {
+            case .idle(let ahead, let behind, _):
+                if behind > 0 && ahead == 0 && !hasUnsavedBufferEdits {
+                    let ff = await gitRepositoryService.fastForwardIfClean(
+                        in: repoURL,
+                        branch: repo.branch,
+                        token: token,
+                        authMethod: repo.authMethod,
+                        lastSyncedAt: repo.lastSyncedAt
+                    )
+                    guard activeRepo?.id == repo.id, !gitSyncState.isBusy, !isInGitConflictState else { return }
+                    gitSyncState = ff.syncState
+                    if ff.updated {
+                        if case .idle(_, _, let syncedAt) = ff.syncState, let syncedAt {
+                            repo.lastSyncedAt = syncedAt
+                            upsertConnectedRepo(repo)
+                            activeRepo = repo
+                            persistConnectedRepos()
+                        }
+                        let discovery = try await gitRepositoryService.discoverProjects(
+                            in: repoURL,
+                            defaultBranch: repo.branch,
+                            repoFullName: repo.fullName
+                        )
+                        repoProjects = discovery.manifest.projects
+                        looseRepoTeXFiles = discovery.looseTeXPaths
+                        if !hasUnsavedBufferEdits,
+                           let currentSlug = activeProject?.slug,
+                           let refreshedProj = repoProjects.first(where: { $0.slug == currentSlug }) {
+                            await openProjectFromActiveRepo(refreshedProj)
+                        }
+                        repoStatusMessage = "Synced \(behind) new commit\(behind == 1 ? "" : "s") from GitHub."
+                    }
+                } else {
+                    gitSyncState = fetchedState
+                }
+            case .offlinePendingPush:
+                gitSyncState = fetchedState
+            case .failed(let message):
+                if message.localizedCaseInsensitiveContains("authentication") {
+                    gitSyncState = fetchedState
+                }
+            default:
+                break
+            }
+        } catch {
+            // Passive background check should not disrupt active editing on transient errors.
+        }
+    }
+
+    private func startBackgroundGitSyncMonitoring() {
+        backgroundSyncTask?.cancel()
+        let intervalNanos = UInt64(backgroundFetchIntervalSeconds * 1_000_000_000)
+        backgroundSyncTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: intervalNanos)
+                guard !Task.isCancelled else { break }
+                await self?.checkForRemoteUpdates(force: false)
+            }
+        }
+
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.checkForRemoteUpdates(force: false)
+            }
         }
     }
 
@@ -2285,6 +2442,7 @@ public final class DocumentViewModel: ObservableObject {
             if let match = repoProjects.first(where: { $0.id == preferredID }) ?? repoProjects.first {
                 await openProjectFromActiveRepo(match)
             }
+            await checkForRemoteUpdates(force: true)
         } catch {
             gitSyncState = .failed(message: error.localizedDescription)
         }
