@@ -221,6 +221,24 @@ fn latex_gitignore(include_pdfs: bool) -> String {
     }
 }
 
+#[cfg(windows)]
+fn create_askpass_script(dir: &Path) -> Result<PathBuf, String> {
+    let p = dir.join("askpass.cmd");
+    let body = "@echo off\r\necho %1 | findstr /I \"Username\" >nul\r\nif %errorlevel%==0 (\r\n  echo x-access-token\r\n) else (\r\n  echo %LATEXAP_GIT_TOKEN%\r\n)\r\n";
+    fs::write(&p, body).map_err(|e| format!("Failed to write askpass.cmd: {e}"))?;
+    Ok(p)
+}
+
+#[cfg(not(windows))]
+fn create_askpass_script(dir: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("askpass.sh");
+    let body = "#!/bin/sh\ncase \"$1\" in\n  *Username*) printf '%s\\n' 'x-access-token' ;;\n  *) printf '%s\\n' \"$LATEXAP_GIT_TOKEN\" ;;\nesac\n";
+    fs::write(&p, body).map_err(|e| format!("Failed to write askpass.sh: {e}"))?;
+    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o700));
+    Ok(p)
+}
+
 struct GitOut {
     code: i32,
     stdout: String,
@@ -246,19 +264,7 @@ fn run_git(args: &[&str], cwd: &Path, token: Option<&str>) -> Result<GitOut, Str
     if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
         let dir = std::env::temp_dir().join(format!("latexap-askpass-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).map_err(|e| format!("Failed to create askpass temp dir: {e}"))?;
-        let script_path = if cfg!(windows) {
-            let p = dir.join("askpass.cmd");
-            let body = "@echo off\r\necho %1 | findstr /I \"Username\" >nul\r\nif %errorlevel%==0 (\r\n  echo x-access-token\r\n) else (\r\n  echo %LATEXAP_GIT_TOKEN%\r\n)\r\n";
-            fs::write(&p, body).map_err(|e| format!("Failed to write askpass.cmd: {e}"))?;
-            p
-        } else {
-            use std::os::unix::fs::PermissionsExt;
-            let p = dir.join("askpass.sh");
-            let body = "#!/bin/sh\ncase \"$1\" in\n  *Username*) printf '%s\\n' 'x-access-token' ;;\n  *) printf '%s\\n' \"$LATEXAP_GIT_TOKEN\" ;;\nesac\n";
-            fs::write(&p, body).map_err(|e| format!("Failed to write askpass.sh: {e}"))?;
-            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o700));
-            p
-        };
+        let script_path = create_askpass_script(&dir)?;
         cmd.env("GIT_ASKPASS", &script_path)
             .env("LATEXAP_GIT_TOKEN", tok.trim());
         askpass_dir = Some(dir);
