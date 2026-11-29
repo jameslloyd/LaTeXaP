@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.3.4</strong> (Build 9) • macOS 14.0+ • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.3.4</strong> (Build 9) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 ---
@@ -96,9 +96,21 @@ open /Applications/LaTeXaP.app
      xattr -cr /Applications/LaTeXaP.app
      ```
 
+### Windows (Windows 10/11 x64 — Tauri v2 Desktop Preview)
+1. **Download**: Grab the latest **`LaTeXaP-Windows-x64-Setup.exe`** installer from [**GitHub Releases**](https://github.com/jameslloyd/LaTeXaP/releases/latest/download/LaTeXaP-Windows-x64-Setup.exe) (16 MB, includes embedded `tectonic.exe` — no MiKTeX or TeX Live required).
+2. **Install**: Run `LaTeXaP-Windows-x64-Setup.exe`.
+   - *Windows SmartScreen tip*: Because the installer is not signed with a commercial Authenticode certificate yet, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to proceed.
+3. **Build from Source (Windows / Cross-Platform)**:
+   ```powershell
+   git clone https://github.com/jameslloyd/LaTeXaP.git
+   cd LaTeXaP/desktop
+   npm install
+   npx tauri dev
+   ```
+
 ---
 
-## Building from Source
+## Building from Source (macOS)
 
 ### Run Directly via Swift Package Manager
 ```bash
