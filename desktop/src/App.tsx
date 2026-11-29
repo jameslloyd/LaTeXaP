@@ -4,27 +4,70 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
   AlertTriangle,
+  BookOpen,
+  Code2,
   Crosshair,
   Download,
   FileCode2,
   FilePlus2,
+  FolderGit2,
   FolderOpen,
+  GitBranch,
+  History,
+  Lightbulb,
   ListTree,
   Moon,
+  Package,
+  PackageCheck,
   Play,
+  Plus,
+  RefreshCw,
   Save,
+  Sparkles,
   Sun,
+  Table2,
   Terminal,
+  Trash2,
+  Type,
   Zap,
 } from "lucide-react";
 import { LaTeXEditor } from "./components/LaTeXEditor";
 import { PdfPreview } from "./components/PdfPreview";
-import { STARTER_TEMPLATES } from "./templates";
+import {
+  CitationPickerModal,
+  CustomCommitModal,
+  GitHubSetupModal,
+  PaperWizardModal,
+  PreflightExportModal,
+  ProjectHistoryModal,
+  VisualToolsModal,
+} from "./components/StudioModals";
+import {
+  CODE_SNIPPETS,
+  CTAN_FONT_PRESETS,
+  CTAN_PACKAGES,
+  STARTER_TEMPLATES,
+} from "./templates";
 import { parseDocumentOutline } from "./utils/outline";
+import {
+  computeDocumentStats,
+  demystifyError,
+  getContextSuggestions,
+} from "./utils/academic";
 import type {
+  AcademicProjectDescriptor,
+  CommitSyncResponse,
   CompileResult,
+  ConnectRepoResponse,
   EngineInfo,
+  GitCommitRecord,
+  GitHubWorkspaceManifest,
+  GitRepoConnection,
+  GitSyncStatus,
   LaTeXDiagnostic,
+  ManagedFont,
+  ProjectFilesPayload,
+  ReleaseUpdateInfo,
   SyncTeXBox,
   SyncTeXIndex,
 } from "./types";
@@ -32,16 +75,41 @@ import type {
 const isTauriRuntime = () =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+type SidebarTab =
+  | "projects"
+  | "outline"
+  | "packages"
+  | "snippets"
+  | "fonts"
+  | "templates";
+
+type ActiveModal =
+  | null
+  | "wizard"
+  | "citations"
+  | "visual"
+  | "preflight"
+  | "github-setup"
+  | "custom-commit"
+  | "history";
+
+const REPO_STORAGE_KEY = "latexap.desktop.activeRepo";
+
 export default function App() {
   const [source, setSource] = useState<string>(STARTER_TEMPLATES[1].content);
+  const [bibContent, setBibContent] = useState<string>("");
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState<boolean>(false);
 
-  const [sidebarTab, setSidebarTab] = useState<"outline" | "templates">("outline");
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("outline");
   const [editorTheme, setEditorTheme] = useState<"light" | "dark">("dark");
+  const [editorFontSize, setEditorFontSize] = useState<number>(13.5);
   const [autoCompile, setAutoCompile] = useState<boolean>(true);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
-  const [drawerTab, setDrawerTab] = useState<"diagnostics" | "log">("diagnostics");
+  const [drawerTab, setDrawerTab] = useState<"diagnostics" | "suggestions" | "log">(
+    "diagnostics"
+  );
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
 
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
   const [isCompiling, setIsCompiling] = useState<boolean>(false);
@@ -52,17 +120,55 @@ export default function App() {
   const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>("Ready");
 
+  // GitHub Multi-Project Storage state
+  const [ghCliAvailable, setGhCliAvailable] = useState<boolean>(false);
+  const [activeRepo, setActiveRepo] = useState<GitRepoConnection | null>(() => {
+    try {
+      const raw = localStorage.getItem(REPO_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as GitRepoConnection) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [repoProjects, setRepoProjects] = useState<AcademicProjectDescriptor[]>([]);
+  const [activeProject, setActiveProject] =
+    useState<AcademicProjectDescriptor | null>(null);
+  const [gitSyncStatus, setGitSyncStatus] = useState<GitSyncStatus | null>(null);
+  const [gitBusy, setGitBusy] = useState<boolean>(false);
+  const [newProjectName, setNewProjectName] = useState<string>("");
+  const [commitHistory, setCommitHistory] = useState<GitCommitRecord[]>([]);
+
+  // Custom Fonts & Updates
+  const [managedFonts, setManagedFonts] = useState<ManagedFont[]>([]);
+  const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(null);
+  const [dismissedUpdate, setDismissedUpdate] = useState<boolean>(false);
+
+  // Editor navigation & insertion
   const [cursorLine, setCursorLine] = useState<number>(1);
   const [jumpRequest, setJumpRequest] = useState<{ line: number; seq: number } | null>(
     null
   );
+  const [insertRequest, setInsertRequest] = useState<{
+    text: string;
+    seq: number;
+  } | null>(null);
   const [highlightBox, setHighlightBox] = useState<SyncTeXBox | null>(null);
 
   const compileTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const lastBgFetchRef = useRef<number>(0);
 
   const outline = useMemo(() => parseDocumentOutline(source), [source]);
+  const stats = useMemo(() => computeDocumentStats(source), [source]);
+  const suggestions = useMemo(
+    () => getContextSuggestions(source, cursorLine),
+    [source, cursorLine]
+  );
 
+  const isEmphAliased = useMemo(
+    () => /\\let\s*\\emph\s*\\textit/.test(source),
+    [source]
+  );
   const errorCount = useMemo(
     () => diagnostics.filter((d) => d.severity === "error").length,
     [diagnostics]
@@ -76,10 +182,36 @@ export default function App() {
     setJumpRequest((prev) => ({ line, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
 
+  const insertAtCaret = useCallback((text: string) => {
+    setInsertRequest((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  const insertInPreamble = useCallback((snippet: string) => {
+    setSource((prev) => {
+      if (prev.includes(snippet)) return prev;
+      const idx = prev.indexOf("\\begin{document}");
+      if (idx === -1) return `${snippet}\n${prev}`;
+      return `${prev.slice(0, idx)}${snippet}\n${prev.slice(idx)}`;
+    });
+    setIsDirty(true);
+  }, []);
+
+  const toggleEmphAlias = useCallback(() => {
+    setSource((prev) => {
+      if (/\\let\s*\\emph\s*\\textit\s*\n?/.test(prev)) {
+        return prev.replace(/\\let\s*\\emph\s*\\textit\s*\n?/g, "");
+      }
+      const idx = prev.indexOf("\\begin{document}");
+      if (idx === -1) return `\\let\\emph\\textit\n${prev}`;
+      return `${prev.slice(0, idx)}\\let\\emph\\textit\n${prev.slice(idx)}`;
+    });
+    setIsDirty(true);
+  }, []);
+
   const compileNow = useCallback(
-    async (textOverride?: string) => {
+    async (textOverride?: string, bibOverride?: string) => {
       if (!isTauriRuntime()) {
-        setStatusMessage("Browser preview mode — run inside Tauri to compile with Tectonic.");
+        setStatusMessage("Browser preview mode — run inside Tauri to compile.");
         return;
       }
       setIsCompiling(true);
@@ -87,6 +219,7 @@ export default function App() {
       try {
         const res = await invoke<CompileResult>("compile_latex", {
           source: textOverride ?? source,
+          bibContent: bibOverride ?? bibContent,
           documentPath: currentFilePath,
         });
         setDiagnostics(res.diagnostics);
@@ -95,7 +228,9 @@ export default function App() {
         if (res.success && res.pdf_base64) {
           setPdfBase64(res.pdf_base64);
           setSynctex(res.synctex);
-          setStatusMessage(`Compiled cleanly in ${(res.duration_ms / 1000).toFixed(2)}s`);
+          setStatusMessage(
+            `Compiled cleanly in ${(res.duration_ms / 1000).toFixed(2)}s`
+          );
         } else {
           setDrawerOpen(true);
           setDrawerTab("diagnostics");
@@ -111,26 +246,37 @@ export default function App() {
         setIsCompiling(false);
       }
     },
-    [source, currentFilePath]
+    [source, bibContent, currentFilePath]
   );
 
-  // Detect engine & trigger initial compile on launch
+  // Initial startup checks: Tectonic engine, gh CLI, Custom Fonts, Release Update
   useEffect(() => {
     if (!isTauriRuntime()) return;
     void invoke<EngineInfo>("get_engine_info").then((info) => {
       setEngineInfo(info);
       if (info.available) {
-        void compileNow(STARTER_TEMPLATES[1].content);
+        void compileNow(STARTER_TEMPLATES[1].content, "");
       } else {
         setStatusMessage("Tectonic engine not found on PATH or bundled resources.");
       }
     });
+    void invoke<boolean>("git_detect_gh_cli").then(setGhCliAvailable);
+    void invoke<ManagedFont[]>("list_fonts")
+      .then(setManagedFonts)
+      .catch(() => {});
+    void invoke<ReleaseUpdateInfo>("check_for_update")
+      .then((info) => {
+        if (info.update_available) setUpdateInfo(info);
+      })
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Debounced Auto-Compile
   useEffect(() => {
-    if (!autoCompile || !isTauriRuntime()) return;
+    if (!autoCompile || !isTauriRuntime() || gitSyncStatus?.state === "conflict") {
+      return;
+    }
     if (compileTimerRef.current) {
       window.clearTimeout(compileTimerRef.current);
     }
@@ -142,8 +288,222 @@ export default function App() {
         window.clearTimeout(compileTimerRef.current);
       }
     };
-  }, [source, autoCompile, compileNow]);
+  }, [source, bibContent, autoCompile, compileNow, gitSyncStatus?.state]);
 
+  // GitHub Repository Actions
+  const openRepoProject = useCallback(
+    async (conn: GitRepoConnection, project: AcademicProjectDescriptor) => {
+      const files = await invoke<ProjectFilesPayload>("git_open_project", {
+        connection: conn,
+        project,
+      });
+      setActiveProject(project);
+      setSource(files.mainTex);
+      setBibContent(files.bibContent);
+      setCurrentFilePath(files.mainTexPath);
+      setIsDirty(false);
+      setStatusMessage(`Opened project '${project.displayName}'`);
+    },
+    []
+  );
+
+  const handleConnectRepo = useCallback(
+    async (args: {
+      remoteUrl: string;
+      branch: string;
+      authMethod: GitRepoConnection["authMethod"];
+      token: string;
+      autoPushOnSave: boolean;
+      includePdfsInCommits: boolean;
+    }) => {
+      setGitBusy(true);
+      try {
+        const res = await invoke<ConnectRepoResponse>("git_connect_repo", {
+          remoteUrl: args.remoteUrl,
+          branch: args.branch,
+          authMethod: args.authMethod,
+          token: args.token || null,
+          autoPushOnSave: args.autoPushOnSave,
+          includePdfsInCommits: args.includePdfsInCommits,
+        });
+        setActiveRepo(res.connection);
+        localStorage.setItem(REPO_STORAGE_KEY, JSON.stringify(res.connection));
+        setRepoProjects(res.manifest.projects);
+        setGitSyncStatus(res.syncStatus);
+        setSidebarTab("projects");
+        if (res.manifest.projects.length > 0) {
+          await openRepoProject(res.connection, res.manifest.projects[0]);
+        } else {
+          setStatusMessage(`Connected ${res.connection.owner}/${res.connection.repoName}`);
+        }
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [openRepoProject]
+  );
+
+  const handleCreateProject = useCallback(async () => {
+    if (!activeRepo || !newProjectName.trim()) return;
+    setGitBusy(true);
+    try {
+      const [proj, manifest, status] = await invoke<
+        [AcademicProjectDescriptor, GitHubWorkspaceManifest, GitSyncStatus]
+      >("git_create_project", {
+        connection: activeRepo,
+        displayName: newProjectName.trim(),
+        mainContent: STARTER_TEMPLATES[0].content,
+        bibContent: "",
+      });
+      setNewProjectName("");
+      setRepoProjects(manifest.projects);
+      setGitSyncStatus(status);
+      await openRepoProject(activeRepo, proj);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGitBusy(false);
+    }
+  }, [activeRepo, newProjectName, openRepoProject]);
+
+  const handleSaveAndCommitProject = useCallback(
+    async (customMessage?: string, pushOverride?: boolean) => {
+      if (!activeRepo || !activeProject) return;
+      setGitBusy(true);
+      try {
+        const res = await invoke<CommitSyncResponse>("git_save_and_commit", {
+          connection: activeRepo,
+          project: activeProject,
+          mainTex: source,
+          bibContent,
+          compiledPdfBase64: pdfBase64,
+          customMessage: customMessage ?? null,
+          pushImmediately: pushOverride ?? activeRepo.autoPushOnSave,
+        });
+        setRepoProjects(res.manifest.projects);
+        setGitSyncStatus(res.syncStatus);
+        setIsDirty(false);
+        if (res.rebasedRemoteUpdates && res.reloadedMainTex != null) {
+          setSource(res.reloadedMainTex);
+          if (res.reloadedBibContent != null) {
+            setBibContent(res.reloadedBibContent);
+          }
+          setStatusMessage("Committed and merged remote updates from GitHub.");
+        } else {
+          setStatusMessage(
+            res.syncStatus.message ??
+              (res.committed ? "Saved & committed to GitHub." : "No changes to commit.")
+          );
+        }
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : String(err));
+      } finally {
+        setGitBusy(false);
+      }
+    },
+    [activeRepo, activeProject, source, bibContent, pdfBase64]
+  );
+
+  const handleSyncRepo = useCallback(async () => {
+    if (!activeRepo) return;
+    setGitBusy(true);
+    try {
+      const [status, manifest, files] = await invoke<
+        [GitSyncStatus, GitHubWorkspaceManifest, ProjectFilesPayload | null]
+      >("git_sync_repo", {
+        connection: activeRepo,
+        activeProject,
+        unsavedMainTex: isDirty ? source : null,
+        unsavedBib: isDirty ? bibContent : null,
+      });
+      setGitSyncStatus(status);
+      setRepoProjects(manifest.projects);
+      if (files) {
+        setSource(files.mainTex);
+        setBibContent(files.bibContent);
+      }
+      setStatusMessage(status.message ?? "Synced with GitHub.");
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGitBusy(false);
+    }
+  }, [activeRepo, activeProject, isDirty, source, bibContent]);
+
+  // v0.3.4 Background GitHub Fetch (90s interval + window focus, debounced 10s)
+  const checkForRemoteUpdates = useCallback(
+    async (force = false) => {
+      if (!isTauriRuntime() || !activeRepo || gitBusy) return;
+      if (gitSyncStatus?.state === "conflict") return;
+      const now = Date.now();
+      if (!force && now - lastBgFetchRef.current < 10_000) return;
+      lastBgFetchRef.current = now;
+      try {
+        const [status, fastForwarded] = await invoke<[GitSyncStatus, boolean]>(
+          "git_fetch_remote_status",
+          {
+            connection: activeRepo,
+            allowFastForward: !isDirty,
+          }
+        );
+        setGitSyncStatus(status);
+        if (fastForwarded && activeProject && !isDirty) {
+          await openRepoProject(activeRepo, activeProject);
+          if (status.message) setStatusMessage(status.message);
+        }
+      } catch {
+        // Ignore transient offline background fetch errors
+      }
+    },
+    [activeRepo, activeProject, gitBusy, gitSyncStatus?.state, isDirty, openRepoProject]
+  );
+
+  useEffect(() => {
+    if (!activeRepo || !isTauriRuntime()) return;
+    const interval = window.setInterval(() => {
+      void checkForRemoteUpdates(false);
+    }, 90_000);
+    const onFocus = () => {
+      void checkForRemoteUpdates(false);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [activeRepo, checkForRemoteUpdates]);
+
+  const handleOpenHistory = useCallback(async () => {
+    if (!activeRepo || !activeProject) return;
+    const commits = await invoke<GitCommitRecord[]>("git_project_history", {
+      connection: activeRepo,
+      project: activeProject,
+    });
+    setCommitHistory(commits);
+    setActiveModal("history");
+  }, [activeRepo, activeProject]);
+
+  const handleRestoreCommit = useCallback(
+    async (sha: string) => {
+      if (!activeRepo || !activeProject) return;
+      const [status, files] = await invoke<[GitSyncStatus, ProjectFilesPayload]>(
+        "git_restore_commit",
+        {
+          connection: activeRepo,
+          project: activeProject,
+          commitSha: sha,
+        }
+      );
+      setGitSyncStatus(status);
+      setSource(files.mainTex);
+      setBibContent(files.bibContent);
+      setIsDirty(false);
+      setStatusMessage(`Restored ${activeProject.displayName} to ${sha.slice(0, 7)}`);
+    },
+    [activeRepo, activeProject]
+  );
+
+  // Local file & PDF actions
   const handleOpenFile = useCallback(async () => {
     if (!isTauriRuntime()) return;
     const selected = await open({
@@ -152,6 +512,7 @@ export default function App() {
     });
     if (typeof selected === "string") {
       const content = await invoke<string>("read_text_file", { path: selected });
+      setActiveProject(null);
       setSource(content);
       setCurrentFilePath(selected);
       setIsDirty(false);
@@ -162,6 +523,10 @@ export default function App() {
   const handleSaveFile = useCallback(
     async (forceSaveAs = false) => {
       if (!isTauriRuntime()) return;
+      if (!forceSaveAs && activeRepo && activeProject) {
+        await handleSaveAndCommitProject();
+        return;
+      }
       let targetPath = forceSaveAs ? null : currentFilePath;
       if (!targetPath) {
         const chosen = await save({
@@ -176,7 +541,7 @@ export default function App() {
       setIsDirty(false);
       setStatusMessage(`Saved ${targetPath}`);
     },
-    [currentFilePath, source]
+    [activeRepo, activeProject, currentFilePath, source, handleSaveAndCommitProject]
   );
 
   const handleExportPdf = useCallback(async () => {
@@ -189,6 +554,24 @@ export default function App() {
     await invoke("export_pdf_bytes", { path: chosen, pdfBase64 });
     setStatusMessage(`Exported PDF to ${chosen}`);
   }, [pdfBase64]);
+
+  const handleImportFont = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "Fonts", extensions: ["ttf", "otf", "ttc"] }],
+    });
+    if (typeof selected !== "string") return;
+    try {
+      const added = await invoke<ManagedFont>("import_font", {
+        sourcePath: selected,
+      });
+      setManagedFonts((prev) => [...prev.filter((f) => f.id !== added.id), added]);
+      setStatusMessage(`Imported font '${added.display_name}'`);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   const handleForwardSync = useCallback(
     async (lineOverride?: number) => {
@@ -226,13 +609,16 @@ export default function App() {
     [synctex, jumpToLine]
   );
 
-  // Global cross-platform keyboard shortcuts (Ctrl on Windows/Linux, Cmd on macOS)
+  // Global cross-platform keyboard shortcuts
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
-      if (key === "s") {
+      if (key === "s" && e.altKey && activeRepo && activeProject) {
+        e.preventDefault();
+        setActiveModal("custom-commit");
+      } else if (key === "s") {
         e.preventDefault();
         void handleSaveFile(e.shiftKey);
       } else if (key === "o") {
@@ -241,6 +627,22 @@ export default function App() {
       } else if (key === "b") {
         e.preventDefault();
         void compileNow();
+      } else if (key === "n" && e.shiftKey) {
+        e.preventDefault();
+        setActiveModal("wizard");
+      } else if (key === "k" && e.shiftKey) {
+        e.preventDefault();
+        setActiveModal("citations");
+      } else if (key === "g" && e.shiftKey) {
+        e.preventDefault();
+        if (activeRepo) void handleSyncRepo();
+        else setActiveModal("github-setup");
+      } else if (key === "h" && e.altKey && activeRepo && activeProject) {
+        e.preventDefault();
+        void handleOpenHistory();
+      } else if (key === "e" && e.shiftKey && e.altKey) {
+        e.preventDefault();
+        setActiveModal("preflight");
       } else if (key === "j" && e.shiftKey) {
         e.preventDefault();
         void handleForwardSync();
@@ -248,11 +650,22 @@ export default function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSaveFile, handleOpenFile, compileNow, handleForwardSync]);
+  }, [
+    activeRepo,
+    activeProject,
+    handleSaveFile,
+    handleOpenFile,
+    compileNow,
+    handleSyncRepo,
+    handleOpenHistory,
+    handleForwardSync,
+  ]);
 
-  const fileLabel = currentFilePath
-    ? currentFilePath.split(/[\\/]/).pop()
-    : "Untitled.tex";
+  const fileLabel = activeProject
+    ? `${activeProject.displayName} (${activeProject.mainTexFile})`
+    : currentFilePath
+      ? currentFilePath.split(/[\\/]/).pop()
+      : "Untitled.tex";
 
   return (
     <div className="app-shell">
@@ -269,13 +682,23 @@ export default function App() {
             className="tb-btn"
             title="New Blank Document"
             onClick={() => {
+              setActiveProject(null);
               setSource(STARTER_TEMPLATES[0].content);
               setCurrentFilePath(null);
               setIsDirty(false);
             }}
           >
-            <FilePlus2 size={15} />
+            <FilePlus2 size={14} />
             <span>New</span>
+          </button>
+          <button
+            type="button"
+            className="tb-btn"
+            title="Academic Paper Setup Wizard (Ctrl+Shift+N)"
+            onClick={() => setActiveModal("wizard")}
+          >
+            <Sparkles size={14} />
+            <span>Wizard</span>
           </button>
           <button
             type="button"
@@ -283,17 +706,51 @@ export default function App() {
             title="Open .tex File (Ctrl+O)"
             onClick={() => void handleOpenFile()}
           >
-            <FolderOpen size={15} />
+            <FolderOpen size={14} />
             <span>Open</span>
           </button>
           <button
             type="button"
             className="tb-btn"
-            title="Save .tex File (Ctrl+S)"
+            title={
+              activeRepo && activeProject
+                ? "Save & Commit Project (Ctrl+S)"
+                : "Save .tex File (Ctrl+S)"
+            }
             onClick={() => void handleSaveFile(false)}
           >
-            <Save size={15} />
-            <span>Save{isDirty ? "*" : ""}</span>
+            <Save size={14} />
+            <span>
+              {activeRepo && activeProject ? "Commit" : "Save"}
+              {isDirty ? "*" : ""}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="tb-btn"
+            title="Smart Citations & CrossRef (Ctrl+Shift+K)"
+            onClick={() => setActiveModal("citations")}
+          >
+            <BookOpen size={14} />
+            <span>Cite</span>
+          </button>
+          <button
+            type="button"
+            className="tb-btn"
+            title="Visual Tables, Charts & Figures"
+            onClick={() => setActiveModal("visual")}
+          >
+            <Table2 size={14} />
+            <span>Visual</span>
+          </button>
+          <button
+            type="button"
+            className="tb-btn"
+            title="Pre-Flight Checklist & Submission .zip Export"
+            onClick={() => setActiveModal("preflight")}
+          >
+            <PackageCheck size={14} />
+            <span>Preflight</span>
           </button>
         </div>
 
@@ -305,7 +762,7 @@ export default function App() {
             title="Automatically compile PDF as you type"
           >
             <Zap size={14} />
-            <span>Auto-Compile: {autoCompile ? "ON" : "OFF"}</span>
+            <span>Auto: {autoCompile ? "ON" : "OFF"}</span>
           </button>
 
           <button
@@ -316,7 +773,7 @@ export default function App() {
             title="Compile Now (Ctrl+B)"
           >
             <Play size={14} />
-            <span>{isCompiling ? "Compiling..." : "Compile"}</span>
+            <span>{isCompiling ? "Building..." : "Compile"}</span>
           </button>
 
           <button
@@ -324,7 +781,7 @@ export default function App() {
             className="tb-btn"
             disabled={synctex.boxes.length === 0}
             onClick={() => void handleForwardSync()}
-            title="Forward SyncTeX: Jump PDF to current line (Ctrl+Shift+J)"
+            title="Forward SyncTeX (Ctrl+Shift+J)"
           >
             <Crosshair size={14} />
             <span>Sync PDF</span>
@@ -338,39 +795,217 @@ export default function App() {
             title="Export compiled PDF"
           >
             <Download size={14} />
-            <span>Export PDF</span>
+            <span>PDF</span>
           </button>
         </div>
       </header>
 
+      {/* Banners: Conflict / Remote Updates / New Release */}
+      {gitSyncStatus?.state === "conflict" && (
+        <div className="banner banner-warning">
+          <AlertTriangle size={15} />
+          <span>
+            Merge conflict detected in{" "}
+            {gitSyncStatus.conflictedFiles.join(", ") || "project files"}.
+            Compilation is paused until resolved.
+          </span>
+          <button
+            type="button"
+            className="tb-btn tb-btn-primary"
+            onClick={() => void handleSyncRepo()}
+          >
+            Retry Sync
+          </button>
+        </div>
+      )}
+
+      {gitSyncStatus &&
+        gitSyncStatus.state !== "conflict" &&
+        gitSyncStatus.behind > 0 && (
+          <div className="banner banner-info">
+            <RefreshCw size={14} />
+            <span>
+              GitHub has {gitSyncStatus.behind} new commit
+              {gitSyncStatus.behind === 1 ? "" : "s"} on{" "}
+              {activeRepo?.branch ?? "main"}.
+              {isDirty ? " Pull & Sync will preserve your unsaved edits." : ""}
+            </span>
+            <button
+              type="button"
+              className="tb-btn tb-btn-primary"
+              disabled={gitBusy}
+              onClick={() => void handleSyncRepo()}
+            >
+              Pull &amp; Sync
+            </button>
+          </div>
+        )}
+
+      {updateInfo?.update_available && !dismissedUpdate && (
+        <div className="banner banner-info">
+          <Download size={14} />
+          <span>
+            LaTeXaP v{updateInfo.latest_version} is available (you have v
+            {updateInfo.current_version}).
+          </span>
+          <a
+            className="tb-btn tb-btn-primary"
+            href={updateInfo.windows_installer_url ?? updateInfo.release_url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Download Update
+          </a>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setDismissedUpdate(true)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <div className="workspace-body">
         <aside className="sidebar">
-          <div className="sidebar-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarTab === "outline"}
-              className={`sidebar-tab ${sidebarTab === "outline" ? "active" : ""}`}
-              onClick={() => setSidebarTab("outline")}
-            >
-              <ListTree size={14} />
-              <span>Outline</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarTab === "templates"}
-              className={`sidebar-tab ${sidebarTab === "templates" ? "active" : ""}`}
-              onClick={() => setSidebarTab("templates")}
-            >
-              <FileCode2 size={14} />
-              <span>Templates</span>
-            </button>
+          <div className="sidebar-tabs-6" role="tablist">
+            {(
+              [
+                ["projects", FolderGit2, "GitHub Projects"],
+                ["outline", ListTree, "Document Outline"],
+                ["packages", Package, "CTAN Packages"],
+                ["snippets", Code2, "Snippets"],
+                ["fonts", Type, "Fonts & Typography"],
+                ["templates", FileCode2, "Starter Templates"],
+              ] as const
+            ).map(([id, Icon, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                title={label}
+                aria-label={label}
+                aria-selected={sidebarTab === id}
+                className={`sidebar-tab ${sidebarTab === id ? "active" : ""}`}
+                onClick={() => setSidebarTab(id)}
+              >
+                <Icon size={15} />
+              </button>
+            ))}
           </div>
 
           <div className="sidebar-content scroller">
-            {sidebarTab === "outline" ? (
-              outline.length === 0 ? (
+            {sidebarTab === "projects" && (
+              <div className="sidebar-section">
+                {!activeRepo ? (
+                  <div className="empty-card">
+                    <p>
+                      Store multiple LaTeX papers in one GitHub repository with
+                      instant commit &amp; background sync.
+                    </p>
+                    <button
+                      type="button"
+                      className="tb-btn tb-btn-primary"
+                      onClick={() => setActiveModal("github-setup")}
+                    >
+                      <GitBranch size={14} />
+                      <span>Connect GitHub Repo</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="repo-header-card">
+                      <div>
+                        <strong>
+                          {activeRepo.owner}/{activeRepo.repoName}
+                        </strong>
+                        <p>
+                          Branch: <code>{activeRepo.branch}</code>
+                        </p>
+                      </div>
+                      <div className="repo-actions-row">
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Sync with GitHub (Ctrl+Shift+G)"
+                          disabled={gitBusy}
+                          onClick={() => void handleSyncRepo()}
+                        >
+                          <RefreshCw size={13} />
+                        </button>
+                        {activeProject && (
+                          <>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Commit with Custom Message (Ctrl+Alt+S)"
+                              onClick={() => setActiveModal("custom-commit")}
+                            >
+                              <Save size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Project Commit History (Ctrl+Alt+H)"
+                              onClick={() => void handleOpenHistory()}
+                            >
+                              <History size={13} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="inline-add-row">
+                      <input
+                        type="text"
+                        placeholder="New project name..."
+                        value={newProjectName}
+                        onChange={(e) => setNewProjectName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void handleCreateProject();
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        disabled={gitBusy || !newProjectName.trim()}
+                        onClick={() => void handleCreateProject()}
+                        title="Create Project"
+                      >
+                        <Plus size={14} />
+                      </button>
+                    </div>
+
+                    <ul className="outline-list">
+                      {repoProjects.map((proj) => (
+                        <li key={proj.slug}>
+                          <button
+                            type="button"
+                            className={`outline-item ${activeProject?.slug === proj.slug ? "active-project" : ""}`}
+                            onClick={() => void openRepoProject(activeRepo, proj)}
+                          >
+                            <span className="outline-title">{proj.displayName}</span>
+                            <span className="outline-line">{proj.slug}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+
+                    <button
+                      type="button"
+                      className="tb-btn"
+                      onClick={() => setActiveModal("github-setup")}
+                    >
+                      Switch Repository...
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {sidebarTab === "outline" &&
+              (outline.length === 0 ? (
                 <p className="sidebar-empty">
                   No sections or <code>expl3</code> macros yet.
                 </p>
@@ -392,8 +1027,162 @@ export default function App() {
                     </li>
                   ))}
                 </ul>
-              )
-            ) : (
+              ))}
+
+            {sidebarTab === "packages" && (
+              <div className="template-list">
+                {CTAN_PACKAGES.map((pkg) => (
+                  <button
+                    key={pkg.name}
+                    type="button"
+                    className="template-card"
+                    onClick={() => {
+                      insertInPreamble(pkg.snippet);
+                      setStatusMessage(`Added \\usepackage{${pkg.name}}`);
+                    }}
+                  >
+                    <div className="template-card-header">
+                      <strong>{pkg.name}</strong>
+                      <span className="template-badge">{pkg.category}</span>
+                    </div>
+                    <p>{pkg.summary}</p>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sidebarTab === "snippets" && (
+              <div className="template-list">
+                {CODE_SNIPPETS.map((sn) => (
+                  <button
+                    key={sn.id}
+                    type="button"
+                    className="template-card"
+                    onClick={() => insertAtCaret(sn.code)}
+                  >
+                    <div className="template-card-header">
+                      <strong>{sn.title}</strong>
+                      <span className="template-badge">{sn.category}</span>
+                    </div>
+                    <p>
+                      <code>{sn.code.split("\n")[0]}</code>
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sidebarTab === "fonts" && (
+              <div className="sidebar-section">
+                <div className="repo-header-card">
+                  <div>
+                    <strong>Command Aliases</strong>
+                    <p>Force \emph&#123;...&#125; to render as \textit</p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`tb-btn ${isEmphAliased ? "tb-btn-active-green" : ""}`}
+                    onClick={toggleEmphAlias}
+                  >
+                    {isEmphAliased ? "Active" : "Add"}
+                  </button>
+                </div>
+
+                <div className="repo-header-card">
+                  <div>
+                    <strong>Editor Font Size</strong>
+                    <p>{editorFontSize} px</p>
+                  </div>
+                  <div className="repo-actions-row">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() =>
+                        setEditorFontSize((s) => Math.max(10, s - 1))
+                      }
+                    >
+                      A-
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() =>
+                        setEditorFontSize((s) => Math.min(24, s + 1))
+                      }
+                    >
+                      A+
+                    </button>
+                  </div>
+                </div>
+
+                <div className="sidebar-subhead">
+                  <span>Custom Fonts ({managedFonts.length})</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => void handleImportFont()}
+                  >
+                    + Import
+                  </button>
+                </div>
+                {managedFonts.map((font) => (
+                  <div key={font.id} className="item-card">
+                    <div>
+                      <strong>{font.display_name}</strong>
+                      <p>{font.file_name}</p>
+                    </div>
+                    <div className="repo-actions-row">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Apply as Main Font (fontspec)"
+                        onClick={() =>
+                          insertInPreamble(
+                            `\\usepackage{fontspec}\n\\setmainfont{${font.file_name}}`
+                          )
+                        }
+                      >
+                        Use
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Remove Font"
+                        onClick={async () => {
+                          await invoke("remove_font", {
+                            fileName: font.file_name,
+                          });
+                          setManagedFonts((prev) =>
+                            prev.filter((f) => f.id !== font.id)
+                          );
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                <div className="sidebar-subhead">
+                  <span>CTAN Font Presets</span>
+                </div>
+                {CTAN_FONT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    className="template-card"
+                    onClick={() => insertInPreamble(preset.snippet)}
+                  >
+                    <strong>{preset.name}</strong>
+                    <p>
+                      <code>{preset.snippet.split("\n")[0]}</code>
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sidebarTab === "templates" && (
               <div className="template-list">
                 {STARTER_TEMPLATES.map((tpl) => (
                   <button
@@ -401,6 +1190,7 @@ export default function App() {
                     type="button"
                     className="template-card"
                     onClick={() => {
+                      setActiveProject(null);
                       setSource(tpl.content);
                       setCurrentFilePath(null);
                       setIsDirty(false);
@@ -428,7 +1218,11 @@ export default function App() {
                   {isDirty ? " • Modified" : ""}
                 </span>
                 <div className="pane-actions">
-                  <div className="theme-segment" role="group" aria-label="Editing pane theme">
+                  <div
+                    className="theme-segment"
+                    role="group"
+                    aria-label="Editing pane theme"
+                  >
                     <button
                       type="button"
                       className={editorTheme === "light" ? "active" : ""}
@@ -457,7 +1251,9 @@ export default function App() {
                 }}
                 diagnostics={diagnostics}
                 theme={editorTheme}
+                fontSize={editorFontSize}
                 jumpRequest={jumpRequest}
+                insertRequest={insertRequest}
                 onCursorLineChange={setCursorLine}
               />
             </section>
@@ -485,6 +1281,13 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    className={drawerTab === "suggestions" ? "active" : ""}
+                    onClick={() => setDrawerTab("suggestions")}
+                  >
+                    <Lightbulb size={12} /> Context Suggestions
+                  </button>
+                  <button
+                    type="button"
                     className={drawerTab === "log" ? "active" : ""}
                     onClick={() => setDrawerTab("log")}
                   >
@@ -500,35 +1303,80 @@ export default function App() {
                 </button>
               </div>
               <div className="drawer-body scroller">
-                {drawerTab === "diagnostics" ? (
-                  diagnostics.length === 0 ? (
+                {drawerTab === "diagnostics" &&
+                  (diagnostics.length === 0 ? (
                     <p className="sidebar-empty">No errors or warnings.</p>
                   ) : (
                     <ul className="diag-list">
-                      {diagnostics.map((d, idx) => (
-                        <li key={`${d.line ?? 0}-${idx}`}>
-                          <button
-                            type="button"
-                            className={`diag-row diag-${d.severity}`}
-                            onClick={() => {
-                              if (d.line != null) jumpToLine(d.line);
-                            }}
-                          >
-                            {d.severity === "error" ? (
-                              <AlertCircle size={14} />
-                            ) : (
-                              <AlertTriangle size={14} />
-                            )}
-                            <span className="diag-line">
-                              {d.line != null ? `Line ${d.line}` : "Build"}
-                            </span>
-                            <span className="diag-msg">{d.message}</span>
-                          </button>
-                        </li>
-                      ))}
+                      {diagnostics.map((d, idx) => {
+                        const friendly = demystifyError(d);
+                        return (
+                          <li key={`${d.line ?? 0}-${idx}`}>
+                            <div className={`diag-card diag-${d.severity}`}>
+                              <button
+                                type="button"
+                                className="diag-row-plain"
+                                onClick={() => {
+                                  if (d.line != null) jumpToLine(d.line);
+                                }}
+                              >
+                                {d.severity === "error" ? (
+                                  <AlertCircle size={14} />
+                                ) : (
+                                  <AlertTriangle size={14} />
+                                )}
+                                <span className="diag-line">
+                                  {d.line != null ? `Line ${d.line}` : "Build"}
+                                </span>
+                                <span className="diag-msg">{d.message}</span>
+                              </button>
+                              {friendly && (
+                                <div className="demystifier-row">
+                                  <span>
+                                    <strong>{friendly.title}:</strong>{" "}
+                                    {friendly.explanation}
+                                  </span>
+                                  {friendly.fixPackage && (
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      onClick={() =>
+                                        insertInPreamble(friendly.fixPackage!)
+                                      }
+                                    >
+                                      {friendly.fixLabel}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
                     </ul>
-                  )
-                ) : (
+                  ))}
+
+                {drawerTab === "suggestions" && (
+                  <div className="card-list">
+                    {suggestions.map((s) => (
+                      <div key={s.title} className="item-card">
+                        <div>
+                          <strong>{s.title}</strong>
+                          <p>{s.detail}</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="tb-btn"
+                          onClick={() => insertAtCaret(s.snippet)}
+                        >
+                          Insert
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {drawerTab === "log" && (
                   <pre className="tex-log">
                     {logOutput || "No TeX transcript available yet."}
                   </pre>
@@ -554,6 +1402,10 @@ export default function App() {
           <span className="status-text">{statusMessage}</span>
         </div>
         <div className="status-right">
+          <span>
+            {stats.proseWords} words
+            {stats.abstractWords > 0 ? ` (Abstract: ${stats.abstractWords})` : ""}
+          </span>
           <span>Ln {cursorLine}</span>
           {lastDurationMs != null && (
             <span>{(lastDurationMs / 1000).toFixed(2)}s</span>
@@ -563,6 +1415,74 @@ export default function App() {
           </span>
         </div>
       </footer>
+
+      {activeModal === "wizard" && (
+        <PaperWizardModal
+          onClose={() => setActiveModal(null)}
+          onApply={(doc) => {
+            setActiveProject(null);
+            setSource(doc);
+            setCurrentFilePath(null);
+            setIsDirty(true);
+            setStatusMessage("Generated new academic paper from wizard.");
+          }}
+        />
+      )}
+
+      {activeModal === "citations" && (
+        <CitationPickerModal
+          bibContent={bibContent}
+          onUpdateBib={(next) => {
+            setBibContent(next);
+            setIsDirty(true);
+          }}
+          onInsertCitation={insertAtCaret}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === "visual" && (
+        <VisualToolsModal
+          documentPath={currentFilePath}
+          onInsertSnippet={insertAtCaret}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === "preflight" && (
+        <PreflightExportModal
+          source={source}
+          bibContent={bibContent}
+          documentPath={currentFilePath}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === "github-setup" && (
+        <GitHubSetupModal
+          ghCliAvailable={ghCliAvailable}
+          onConnect={handleConnectRepo}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === "custom-commit" && activeRepo && activeProject && (
+        <CustomCommitModal
+          projectName={activeProject.displayName}
+          defaultPush={activeRepo.autoPushOnSave}
+          onCommit={(msg, push) => handleSaveAndCommitProject(msg, push)}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {activeModal === "history" && activeProject && (
+        <ProjectHistoryModal
+          projectName={activeProject.displayName}
+          commits={commitHistory}
+          onRestore={handleRestoreCommit}
+          onClose={() => setActiveModal(null)}
+        />
+      )}
     </div>
   );
 }

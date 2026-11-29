@@ -105,8 +105,10 @@ pub fn locate_tectonic_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
 
 pub fn compile_latex_source(
     source: &str,
+    bib_content: Option<&str>,
     document_dir: Option<&Path>,
     resource_dir: Option<&Path>,
+    fonts_dir: Option<&Path>,
 ) -> CompileResult {
     let started = Instant::now();
     let Some(tectonic_bin) = locate_tectonic_binary(resource_dir) else {
@@ -148,6 +150,27 @@ pub fn compile_latex_source(
         if bib_src.is_file() {
             let _ = fs::copy(&bib_src, build_dir.join("references.bib"));
         }
+        let figs_src = doc_dir.join("figures");
+        if figs_src.is_dir() {
+            let figs_dst = build_dir.join("figures");
+            let _ = fs::create_dir_all(&figs_dst);
+            if let Ok(entries) = fs::read_dir(&figs_src) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        if let Some(name) = p.file_name() {
+                            let _ = fs::copy(&p, figs_dst.join(name));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(bib) = bib_content {
+        if !bib.trim().is_empty() {
+            let _ = fs::write(build_dir.join("references.bib"), bib);
+        }
     }
 
     let main_tex = build_dir.join("main.tex");
@@ -177,6 +200,10 @@ pub fn compile_latex_source(
         .arg("--outdir")
         .arg(&build_dir)
         .arg(&main_tex);
+
+    if let Some(fdir) = fonts_dir {
+        cmd.env("OSFONTDIR", fdir);
+    }
 
     #[cfg(windows)]
     {

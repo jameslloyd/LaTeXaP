@@ -28,7 +28,9 @@ interface LaTeXEditorProps {
   onChange: (next: string) => void;
   diagnostics: LaTeXDiagnostic[];
   theme: "light" | "dark";
+  fontSize?: number;
   jumpRequest: { line: number; seq: number } | null;
+  insertRequest?: { text: string; seq: number } | null;
   onCursorLineChange: (line: number) => void;
 }
 
@@ -123,7 +125,7 @@ const darkHighlight = HighlightStyle.define([
   { tag: tags.number, color: "#38bdf8" },
 ]);
 
-function makeEditorTheme(mode: "light" | "dark") {
+function makeEditorTheme(mode: "light" | "dark", fontSize = 13.5) {
   const isDark = mode === "dark";
   return [
     EditorView.theme(
@@ -132,7 +134,7 @@ function makeEditorTheme(mode: "light" | "dark") {
           height: "100%",
           backgroundColor: isDark ? "#131722" : "#ffffff",
           color: isDark ? "#e2e8f0" : "#0f172a",
-          fontSize: "13.5px",
+          fontSize: `${fontSize}px`,
           fontFamily:
             "'Cascadia Code', 'JetBrains Mono', 'SF Mono', Consolas, monospace",
         },
@@ -171,7 +173,9 @@ export function LaTeXEditor({
   onChange,
   diagnostics,
   theme,
+  fontSize = 13.5,
   jumpRequest,
+  insertRequest,
   onCursorLineChange,
 }: LaTeXEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -196,7 +200,7 @@ export function LaTeXEditor({
         autocompletion({ override: [latexCompletions] }),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         EditorView.lineWrapping,
-        themeCompartment.current.of(makeEditorTheme(theme)),
+        themeCompartment.current.of(makeEditorTheme(theme, fontSize)),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             onChangeRef.current(update.state.doc.toString());
@@ -235,14 +239,14 @@ export function LaTeXEditor({
     }
   }, [value]);
 
-  // Update theme compartment cleanly without recreating the editor
+  // Update theme & font size compartment cleanly without recreating the editor
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
-      effects: themeCompartment.current.reconfigure(makeEditorTheme(theme)),
+      effects: themeCompartment.current.reconfigure(makeEditorTheme(theme, fontSize)),
     });
-  }, [theme]);
+  }, [theme, fontSize]);
 
   // Push Tectonic diagnostics into CodeMirror gutter + squiggles
   useEffect(() => {
@@ -277,6 +281,19 @@ export function LaTeXEditor({
     });
     view.focus();
   }, [jumpRequest]);
+
+  // Insert snippet at current caret position (preserving undo history)
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !insertRequest) return;
+    const { from, to } = view.state.selection.main;
+    view.dispatch({
+      changes: { from, to, insert: insertRequest.text },
+      selection: { anchor: from + insertRequest.text.length },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }, [insertRequest]);
 
   return (
     <div
