@@ -9,7 +9,33 @@
   <sub>Latest Release: <strong>v0.3.5</strong> (Build 10) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
+<p align="center">
+  <a href="https://github.com/jameslloyd/LaTeXaP/releases/latest">
+    <img src="https://img.shields.io/github/v/release/jameslloyd/LaTeXaP?color=3949AB&label=release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/jameslloyd/LaTeXaP/releases">
+    <img src="https://img.shields.io/github/downloads/jameslloyd/LaTeXaP/total?color=00897B" alt="Total Downloads" />
+  </a>
+  <a href="https://github.com/jameslloyd/LaTeXaP/actions/workflows/windows-release.yml">
+    <img src="https://github.com/jameslloyd/LaTeXaP/actions/workflows/windows-release.yml/badge.svg" alt="Windows Build" />
+  </a>
+  <img src="https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white" alt="macOS 14.0+" />
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Tectonic-0.17.0-00897B?logo=latex&logoColor=white" alt="Embedded Tectonic 0.17.0" />
+  <a href="https://github.com/jameslloyd/LaTeXaP/stargazers">
+    <img src="https://img.shields.io/github/stars/jameslloyd/LaTeXaP?style=flat" alt="GitHub Stars" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="#quick-install"><strong>⚡ Quick Install (macOS Terminal)</strong></a> •
+  <a href="#windows-install"><strong>🪟 Windows Installer</strong></a> •
+  <a href="#key-features"><strong>Key Features</strong></a> •
+  <a href="CHANGELOG.md"><strong>Changelog</strong></a>
+</p>
+
 ---
+
 
 ## Screenshots
 
@@ -73,6 +99,7 @@ See [CHANGELOG.md](CHANGELOG.md) for release notes, [docs/github-repo-storage-ar
 
 ## Installation
 
+<a id="quick-install"></a>
 ### Option 1: Install Latest Release via Terminal (Recommended — No Gatekeeper Prompt)
 Run these commands in Terminal to download the latest release directly from GitHub into `/Applications` and launch **LaTeXaP**:
 
@@ -96,6 +123,7 @@ open /Applications/LaTeXaP.app
      xattr -cr /Applications/LaTeXaP.app
      ```
 
+<a id="windows-install"></a>
 ### Windows (Windows 10/11 x64 — Tauri v2 Desktop Preview)
 1. **Download**: Grab the latest **`LaTeXaP-Windows-x64-Setup.exe`** installer from [**GitHub Releases**](https://github.com/jameslloyd/LaTeXaP/releases/latest/download/LaTeXaP-Windows-x64-Setup.exe) (16 MB, includes embedded `tectonic.exe` — no MiKTeX or TeX Live required).
 2. **Install**: Run `LaTeXaP-Windows-x64-Setup.exe`.
