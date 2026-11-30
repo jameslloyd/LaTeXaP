@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import LaTeXaP
@@ -2368,5 +2369,77 @@ struct LaTeXaPTests {
         #expect(vm.sourceText.contains("Updated body before rebase"))
         #expect(vm.managedBibContent.contains("collab2026"))
         #expect(!vm.hasUnsavedBufferEdits)
+    }
+
+    @Test @MainActor func editorThemesPalettesAndPersistence() throws {
+        // 1. Verify all 8 editor themes provide distinct, valid palettes and light/dark classifications
+        #expect(EditorTheme.allCases.count == 8)
+        #expect(EditorTheme.lightThemes == [.studioLight, .solarizedLight, .sepiaPaper])
+        #expect(EditorTheme.darkThemes == [.studioDark, .dracula, .monokai, .nord, .solarizedDark])
+
+        for theme in EditorTheme.allCases {
+            let palette = EditorColorPalette.palette(for: theme)
+            #expect(palette.isLight == theme.isLight)
+            #expect(!theme.displayName.isEmpty)
+            #expect(!theme.shortName.isEmpty)
+            #expect(!theme.iconName.isEmpty)
+
+            // Verify syntax highlighter applies theme palette without error
+            let storage = NSTextStorage(string: "\\ExplSyntaxOn\n\\cs_new:Npn \\my_fn:n #1 { $x+1$ } % comment\n\\begin{equation}\n\\end{equation}")
+            LaTeXSyntaxHighlighter.shared.highlight(
+                textStorage: storage,
+                fontSize: 13.5,
+                fontName: "",
+                theme: theme,
+                lightBackground: theme.isLight
+            )
+            let appliedFg = storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            #expect(appliedFg == palette.expl3CommandColor)
+        }
+
+        // 2. Verify DocumentViewModel persistence and two-way sync with useLightEditorBackground
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPThemeTests-\(UUID().uuidString)", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPThemeTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        #expect(vm.editorTheme == .studioLight)
+        #expect(vm.useLightEditorBackground == true)
+
+        vm.editorTheme = .dracula
+        #expect(vm.useLightEditorBackground == false)
+
+        vm.editorTheme = .sepiaPaper
+        #expect(vm.useLightEditorBackground == true)
+
+        vm.editorTheme = .nord
+        #expect(vm.useLightEditorBackground == false)
+
+        let vmReloaded = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        #expect(vmReloaded.editorTheme == .nord)
+        #expect(vmReloaded.useLightEditorBackground == false)
+
+        // Toggling useLightEditorBackground directly switches between light/dark default themes
+        vmReloaded.useLightEditorBackground = true
+        #expect(vmReloaded.editorTheme == .studioLight)
+        vmReloaded.useLightEditorBackground = false
+        #expect(vmReloaded.editorTheme == .studioDark)
     }
 }

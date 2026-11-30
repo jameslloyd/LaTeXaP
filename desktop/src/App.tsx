@@ -54,22 +54,24 @@ import {
   demystifyError,
   getContextSuggestions,
 } from "./utils/academic";
-import type {
-  AcademicProjectDescriptor,
-  CommitSyncResponse,
-  CompileResult,
-  ConnectRepoResponse,
-  EngineInfo,
-  GitCommitRecord,
-  GitHubWorkspaceManifest,
-  GitRepoConnection,
-  GitSyncStatus,
-  LaTeXDiagnostic,
-  ManagedFont,
-  ProjectFilesPayload,
-  ReleaseUpdateInfo,
-  SyncTeXBox,
-  SyncTeXIndex,
+import {
+  EDITOR_THEME_OPTIONS,
+  type AcademicProjectDescriptor,
+  type CommitSyncResponse,
+  type CompileResult,
+  type ConnectRepoResponse,
+  type EditorThemeId,
+  type EngineInfo,
+  type GitCommitRecord,
+  type GitHubWorkspaceManifest,
+  type GitRepoConnection,
+  type GitSyncStatus,
+  type LaTeXDiagnostic,
+  type ManagedFont,
+  type ProjectFilesPayload,
+  type ReleaseUpdateInfo,
+  type SyncTeXBox,
+  type SyncTeXIndex,
 } from "./types";
 
 const isTauriRuntime = () =>
@@ -94,6 +96,7 @@ type ActiveModal =
   | "history";
 
 const REPO_STORAGE_KEY = "latexap.desktop.activeRepo";
+const EDITOR_THEME_STORAGE_KEY = "latexap.desktop.editorTheme";
 
 export default function App() {
   const [source, setSource] = useState<string>(STARTER_TEMPLATES[1].content);
@@ -102,7 +105,26 @@ export default function App() {
   const [isDirty, setIsDirty] = useState<boolean>(false);
 
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("outline");
-  const [editorTheme, setEditorTheme] = useState<"light" | "dark">("dark");
+  const [editorTheme, setEditorTheme] = useState<EditorThemeId>(() => {
+    try {
+      const saved = localStorage.getItem(EDITOR_THEME_STORAGE_KEY);
+      if (saved && EDITOR_THEME_OPTIONS.some((t) => t.id === saved)) {
+        return saved as EditorThemeId;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return "studioDark";
+  });
+
+  const handleSelectEditorTheme = useCallback((nextTheme: EditorThemeId) => {
+    setEditorTheme(nextTheme);
+    try {
+      localStorage.setItem(EDITOR_THEME_STORAGE_KEY, nextTheme);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [editorFontSize, setEditorFontSize] = useState<number>(13.5);
   const [autoCompile, setAutoCompile] = useState<boolean>(true);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
@@ -674,7 +696,7 @@ export default function App() {
           <div className="brand-pill">
             <span className="brand-mark">TeX</span>
             <span className="brand-name">LaTeXaP</span>
-            <span className="brand-ver">v0.3.4</span>
+            <span className="brand-ver">v0.3.5</span>
           </div>
 
           <button
@@ -1090,6 +1112,30 @@ export default function App() {
 
                 <div className="repo-header-card">
                   <div>
+                    <strong>Editor Theme</strong>
+                    <p>
+                      {EDITOR_THEME_OPTIONS.find((t) => t.id === editorTheme)
+                        ?.label ?? "Studio Dark"}
+                    </p>
+                  </div>
+                  <select
+                    aria-label="Sidebar editor theme selector"
+                    className="theme-select"
+                    value={editorTheme}
+                    onChange={(e) =>
+                      handleSelectEditorTheme(e.target.value as EditorThemeId)
+                    }
+                  >
+                    {EDITOR_THEME_OPTIONS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="repo-header-card">
+                  <div>
                     <strong>Editor Font Size</strong>
                     <p>{editorFontSize} px</p>
                   </div>
@@ -1218,27 +1264,40 @@ export default function App() {
                   {isDirty ? " • Modified" : ""}
                 </span>
                 <div className="pane-actions">
-                  <div
-                    className="theme-segment"
-                    role="group"
-                    aria-label="Editing pane theme"
-                  >
-                    <button
-                      type="button"
-                      className={editorTheme === "light" ? "active" : ""}
-                      onClick={() => setEditorTheme("light")}
-                    >
+                  <div className="theme-picker-wrap">
+                    {EDITOR_THEME_OPTIONS.find((t) => t.id === editorTheme)
+                      ?.isLight ? (
                       <Sun size={13} />
-                      <span>Light</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={editorTheme === "dark" ? "active" : ""}
-                      onClick={() => setEditorTheme("dark")}
-                    >
+                    ) : (
                       <Moon size={13} />
-                      <span>Dark</span>
-                    </button>
+                    )}
+                    <select
+                      aria-label="Code editor theme"
+                      className="theme-select"
+                      value={editorTheme}
+                      onChange={(e) =>
+                        handleSelectEditorTheme(e.target.value as EditorThemeId)
+                      }
+                    >
+                      <optgroup label="Light Themes">
+                        {EDITOR_THEME_OPTIONS.filter((t) => t.isLight).map(
+                          (themeOpt) => (
+                            <option key={themeOpt.id} value={themeOpt.id}>
+                              {themeOpt.label}
+                            </option>
+                          )
+                        )}
+                      </optgroup>
+                      <optgroup label="Dark Themes">
+                        {EDITOR_THEME_OPTIONS.filter((t) => !t.isLight).map(
+                          (themeOpt) => (
+                            <option key={themeOpt.id} value={themeOpt.id}>
+                              {themeOpt.label}
+                            </option>
+                          )
+                        )}
+                      </optgroup>
+                    </select>
                   </div>
                 </div>
               </div>

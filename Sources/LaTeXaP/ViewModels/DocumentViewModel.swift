@@ -56,9 +56,21 @@ public final class DocumentViewModel: ObservableObject {
             userDefaults.set(Double(clamped), forKey: Self.editorFontSizeDefaultsKey)
         }
     }
+    @Published public var editorTheme: EditorTheme = .studioLight {
+        didSet {
+            userDefaults.set(editorTheme.rawValue, forKey: Self.editorThemeDefaultsKey)
+            userDefaults.set(editorTheme.isLight, forKey: Self.useLightEditorBackgroundDefaultsKey)
+            if useLightEditorBackground != editorTheme.isLight {
+                useLightEditorBackground = editorTheme.isLight
+            }
+        }
+    }
     @Published public var useLightEditorBackground: Bool = true {
         didSet {
             userDefaults.set(useLightEditorBackground, forKey: Self.useLightEditorBackgroundDefaultsKey)
+            if editorTheme.isLight != useLightEditorBackground {
+                editorTheme = useLightEditorBackground ? .studioLight : .studioDark
+            }
         }
     }
     @Published public var selectedSidebarTab: String = "Outline"
@@ -183,6 +195,7 @@ public final class DocumentViewModel: ObservableObject {
     private static let editorFontSizeDefaultsKey = "LaTeXaP.editorFontSize"
     private static let autoCompileEnabledDefaultsKey = "LaTeXaP.autoCompileEnabled"
     private static let autoUpdateEnabledDefaultsKey = "LaTeXaP.autoUpdateEnabled"
+    private static let editorThemeDefaultsKey = "LaTeXaP.editorTheme"
     private static let useLightEditorBackgroundDefaultsKey = "LaTeXaP.useLightEditorBackground"
     private static let rubricTargetsDefaultsKey = "LaTeXaP.rubricTargets"
     private static let proseSpellCheckEnabledKey = "LaTeXaP.proseSpellCheckEnabled"
@@ -250,8 +263,14 @@ public final class DocumentViewModel: ObservableObject {
         if userDefaults.object(forKey: Self.autoUpdateEnabledDefaultsKey) != nil {
             self.autoUpdateEnabled = userDefaults.bool(forKey: Self.autoUpdateEnabledDefaultsKey)
         }
-        if userDefaults.object(forKey: Self.useLightEditorBackgroundDefaultsKey) != nil {
-            self.useLightEditorBackground = userDefaults.bool(forKey: Self.useLightEditorBackgroundDefaultsKey)
+        if let storedThemeRaw = userDefaults.string(forKey: Self.editorThemeDefaultsKey),
+           let storedTheme = EditorTheme(rawValue: storedThemeRaw) {
+            self.editorTheme = storedTheme
+            self.useLightEditorBackground = storedTheme.isLight
+        } else if userDefaults.object(forKey: Self.useLightEditorBackgroundDefaultsKey) != nil {
+            let isLight = userDefaults.bool(forKey: Self.useLightEditorBackgroundDefaultsKey)
+            self.useLightEditorBackground = isLight
+            self.editorTheme = isLight ? .studioLight : .studioDark
         }
         if let rubricData = userDefaults.data(forKey: Self.rubricTargetsDefaultsKey),
            let decodedRubric = try? JSONDecoder().decode(RubricTargetConfig.self, from: rubricData) {

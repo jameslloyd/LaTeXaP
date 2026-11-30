@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.3.4"
-    static let build = "9"
+    static let version = "0.3.5"
+    static let build = "10"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -224,9 +224,10 @@ struct LaTeXaPApp: App {
             }
 
             CommandMenu("View") {
-                Picker("Editing Pane Theme", selection: $viewModel.useLightEditorBackground) {
-                    Text("Light Theme").tag(true)
-                    Text("Dark Theme").tag(false)
+                Picker("Editing Pane Theme", selection: $viewModel.editorTheme) {
+                    ForEach(EditorTheme.allCases) { theme in
+                        Text(theme.displayName).tag(theme)
+                    }
                 }
 
                 Toggle("Light Editor Background", isOn: $viewModel.useLightEditorBackground)

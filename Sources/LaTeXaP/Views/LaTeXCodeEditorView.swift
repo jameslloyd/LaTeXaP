@@ -59,6 +59,7 @@ public final class LaTeXSyntaxHighlighter {
         textStorage: NSTextStorage,
         fontSize: CGFloat = 13.5,
         fontName: String = "",
+        theme: EditorTheme? = nil,
         lightBackground: Bool = true
     ) {
         let string = textStorage.string
@@ -68,61 +69,38 @@ public final class LaTeXSyntaxHighlighter {
         let baseFont = Self.resolveFont(name: fontName, size: fontSize, weight: .regular)
         let boldFont = Self.resolveFont(name: fontName, size: fontSize, weight: .semibold)
 
-        // High-contrast explicit sRGB palette for effortless reading
-        let baseTextColor = lightBackground
-            ? NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 1.0) // #0F172A deep ink
-            : NSColor(srgbRed: 0.94, green: 0.96, blue: 0.99, alpha: 1.0) // #F0F5FC bright white
-        let mathColor = lightBackground
-            ? NSColor(srgbRed: 0.04, green: 0.45, blue: 0.40, alpha: 1.0) // #0A7366 deep emerald
-            : NSColor(srgbRed: 0.34, green: 0.86, blue: 0.78, alpha: 1.0) // bright teal
-        let stdCmdColor = lightBackground
-            ? NSColor(srgbRed: 0.01, green: 0.36, blue: 0.68, alpha: 1.0) // #035CAD cobalt blue
-            : NSColor(srgbRed: 0.47, green: 0.76, blue: 1.00, alpha: 1.0) // bright sky blue
-        let envCmdColor = lightBackground
-            ? NSColor(srgbRed: 0.11, green: 0.25, blue: 0.76, alpha: 1.0) // #1C40C2 royal indigo
-            : NSColor(srgbRed: 0.65, green: 0.72, blue: 1.00, alpha: 1.0) // bright periwinkle
-        let envArgColor = lightBackground
-            ? NSColor(srgbRed: 0.71, green: 0.27, blue: 0.03, alpha: 1.0) // #B54508 burnt amber
-            : NSColor(srgbRed: 1.00, green: 0.68, blue: 0.35, alpha: 1.0) // warm orange
-        let expl3Color = lightBackground
-            ? NSColor(srgbRed: 0.42, green: 0.13, blue: 0.74, alpha: 1.0) // #6B21BD deep violet
-            : NSColor(srgbRed: 0.84, green: 0.65, blue: 1.00, alpha: 1.0) // bright lavender
-        let paramColor = lightBackground
-            ? NSColor(srgbRed: 0.75, green: 0.07, blue: 0.24, alpha: 1.0) // #BF123D crimson
-            : NSColor(srgbRed: 1.00, green: 0.48, blue: 0.58, alpha: 1.0) // bright coral
-        let commentColor = lightBackground
-            ? NSColor(srgbRed: 0.27, green: 0.35, blue: 0.45, alpha: 1.0) // #455973 readable slate
-            : NSColor(srgbRed: 0.58, green: 0.66, blue: 0.75, alpha: 1.0) // cool steel grey
+        let resolvedTheme = theme ?? (lightBackground ? .studioLight : .studioDark)
+        let palette = EditorColorPalette.palette(for: resolvedTheme)
 
         textStorage.beginEditing()
         textStorage.setAttributes([
             .font: baseFont,
-            .foregroundColor: baseTextColor
+            .foregroundColor: palette.baseText
         ], range: fullRange)
 
         // 1. Inline math ($...$)
         inlineMathRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
             guard let range = match?.range else { return }
-            textStorage.addAttribute(.foregroundColor, value: mathColor, range: range)
+            textStorage.addAttribute(.foregroundColor, value: palette.mathColor, range: range)
         }
 
         // 2. Standard LaTeX commands (\section, \alpha, etc.)
         standardCommandRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
             guard let range = match?.range else { return }
-            textStorage.addAttribute(.foregroundColor, value: stdCmdColor, range: range)
+            textStorage.addAttribute(.foregroundColor, value: palette.standardCommandColor, range: range)
         }
 
         // 3. Environments & packages (\begin{...}, \usepackage{...})
         envRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
             guard let match = match else { return }
             textStorage.addAttributes([
-                .foregroundColor: envCmdColor,
+                .foregroundColor: palette.environmentCommandColor,
                 .font: boldFont
             ], range: match.range)
             if match.numberOfRanges >= 2 {
                 let argRange = match.range(at: 1)
                 if argRange.location != NSNotFound {
-                    textStorage.addAttribute(.foregroundColor, value: envArgColor, range: argRange)
+                    textStorage.addAttribute(.foregroundColor, value: palette.environmentArgumentColor, range: argRange)
                 }
             }
         }
@@ -131,7 +109,7 @@ public final class LaTeXSyntaxHighlighter {
         expl3CommandRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
             guard let range = match?.range else { return }
             textStorage.addAttributes([
-                .foregroundColor: expl3Color,
+                .foregroundColor: palette.expl3CommandColor,
                 .font: boldFont
             ], range: range)
         }
@@ -140,7 +118,7 @@ public final class LaTeXSyntaxHighlighter {
         argumentTokenRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
             guard let range = match?.range else { return }
             textStorage.addAttributes([
-                .foregroundColor: paramColor,
+                .foregroundColor: palette.parameterColor,
                 .font: boldFont
             ], range: range)
         }
@@ -149,7 +127,7 @@ public final class LaTeXSyntaxHighlighter {
         commentRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
             guard let range = match?.range else { return }
             textStorage.addAttributes([
-                .foregroundColor: commentColor,
+                .foregroundColor: palette.commentColor,
                 .font: baseFont
             ], range: range)
         }
@@ -165,6 +143,14 @@ public final class LineNumberGutterView: NSRulerView {
     public var currentCursorLine: Int = 1 {
         didSet {
             if oldValue != currentCursorLine {
+                needsDisplay = true
+            }
+        }
+    }
+    public var editorTheme: EditorTheme = .studioLight {
+        didSet {
+            if oldValue != editorTheme {
+                lightBackground = editorTheme.isLight
                 needsDisplay = true
             }
         }
@@ -195,21 +181,16 @@ public final class LineNumberGutterView: NSRulerView {
               let textContainer = textView.textContainer
         else { return }
 
+        let palette = EditorColorPalette.palette(for: editorTheme)
         let gutterBounds = NSRect(x: 0, y: bounds.minY, width: ruleThickness, height: bounds.height)
         NSBezierPath(rect: gutterBounds).addClip()
 
-        let gutterBg = lightBackground
-            ? NSColor(srgbRed: 0.95, green: 0.96, blue: 0.98, alpha: 1.0) // #F1F5F9
-            : NSColor(srgbRed: 0.09, green: 0.11, blue: 0.15, alpha: 1.0) // #161B22
-        gutterBg.setFill()
+        palette.gutterBackground.setFill()
         gutterBounds.fill()
 
         // Subtle separator line on right edge of gutter
         let sepRect = NSRect(x: ruleThickness - 1, y: gutterBounds.minY, width: 1, height: gutterBounds.height)
-        let sepColor = lightBackground
-            ? NSColor(srgbRed: 0.82, green: 0.85, blue: 0.90, alpha: 1.0)
-            : NSColor(srgbRed: 0.20, green: 0.24, blue: 0.30, alpha: 1.0)
-        sepColor.setFill()
+        palette.gutterSeparator.setFill()
         sepRect.fill()
 
         let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: textView.visibleRect, in: textContainer)
@@ -245,10 +226,7 @@ public final class LineNumberGutterView: NSRulerView {
             let severity = diagnosticsByLine[lineNumber]
 
             if isCurrent {
-                let activeRowBg = lightBackground
-                    ? NSColor(srgbRed: 0.88, green: 0.91, blue: 0.96, alpha: 1.0)
-                    : NSColor(srgbRed: 0.14, green: 0.18, blue: 0.25, alpha: 1.0)
-                activeRowBg.setFill()
+                palette.gutterActiveRowBackground.setFill()
                 NSRect(x: 0, y: lineRect.minY, width: ruleThickness - 1, height: lineRect.height).fill()
             }
 
@@ -267,13 +245,9 @@ public final class LineNumberGutterView: NSRulerView {
             } else if severity == .warning {
                 labelColor = .systemOrange
             } else if isCurrent {
-                labelColor = lightBackground
-                    ? NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 1.0)
-                    : NSColor(srgbRed: 0.95, green: 0.97, blue: 1.00, alpha: 1.0)
+                labelColor = palette.gutterActiveLabel
             } else {
-                labelColor = lightBackground
-                    ? NSColor(srgbRed: 0.39, green: 0.45, blue: 0.55, alpha: 1.0)
-                    : NSColor(srgbRed: 0.55, green: 0.62, blue: 0.72, alpha: 1.0)
+                labelColor = palette.gutterLabel
             }
 
             let attrs: [NSAttributedString.Key: Any] = [
@@ -569,6 +543,14 @@ public final class LaTeXEditorTextView: NSTextView {
             }
         }
     }
+    public var editorTheme: EditorTheme = .studioLight {
+        didSet {
+            if oldValue != editorTheme {
+                lightBackground = editorTheme.isLight
+                needsDisplay = true
+            }
+        }
+    }
     public var lightBackground: Bool = true {
         didSet {
             if oldValue != lightBackground {
@@ -688,10 +670,8 @@ public final class LaTeXEditorTextView: NSTextView {
             lineRect.origin.x = 0
             lineRect.size.width = bounds.width
 
-            let activeLineColor = lightBackground
-                ? NSColor(srgbRed: 0.94, green: 0.96, blue: 0.99, alpha: 1.0) // Subtle cool highlight #F0F5FC
-                : NSColor(srgbRed: 0.10, green: 0.13, blue: 0.19, alpha: 1.0)
-            activeLineColor.setFill()
+            let palette = EditorColorPalette.palette(for: editorTheme)
+            palette.activeLineBackground.setFill()
             lineRect.intersection(bounds).fill()
         }
     }
@@ -738,12 +718,10 @@ public final class LaTeXEditorTextView: NSTextView {
 
         // Only render the first line of the ghost suffix inline so multiline completions stay clean
         let firstLineGhost = ghostSuffix.components(separatedBy: .newlines).first ?? ghostSuffix
-        let ghostColor = lightBackground
-            ? NSColor(srgbRed: 0.52, green: 0.58, blue: 0.68, alpha: 1.0)
-            : NSColor(srgbRed: 0.45, green: 0.52, blue: 0.62, alpha: 1.0)
+        let palette = EditorColorPalette.palette(for: editorTheme)
         let ghostAttrs: [NSAttributedString.Key: Any] = [
             .font: editorFont,
-            .foregroundColor: ghostColor
+            .foregroundColor: palette.ghostText
         ]
         (firstLineGhost as NSString).draw(at: charPoint, withAttributes: ghostAttrs)
     }
@@ -761,6 +739,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     public var bibEntries: [BibEntry]
     public var spellingIssues: [SpellingIssue]
     public var spellCheckEnabled: Bool
+    public var editorTheme: EditorTheme
     public var lightBackground: Bool
     public var onDropImageFile: ((URL) -> Void)?
     public var onDropFontFiles: (([URL]) -> Void)?
@@ -780,6 +759,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         bibEntries: [BibEntry] = [],
         spellingIssues: [SpellingIssue] = [],
         spellCheckEnabled: Bool = false,
+        editorTheme: EditorTheme? = nil,
         lightBackground: Bool = true,
         onDropImageFile: ((URL) -> Void)? = nil,
         onDropFontFiles: (([URL]) -> Void)? = nil,
@@ -798,7 +778,9 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         self.bibEntries = bibEntries
         self.spellingIssues = spellingIssues
         self.spellCheckEnabled = spellCheckEnabled
-        self.lightBackground = lightBackground
+        let resolvedTheme = editorTheme ?? (lightBackground ? .studioLight : .studioDark)
+        self.editorTheme = resolvedTheme
+        self.lightBackground = resolvedTheme.isLight
         self.onDropImageFile = onDropImageFile
         self.onDropFontFiles = onDropFontFiles
         self.onDropBibFile = onDropBibFile
@@ -811,25 +793,21 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     }
 
     private func applyTheme(to scrollView: NSScrollView, textView: LaTeXEditorTextView, gutter: LineNumberGutterView?) {
-        let bg = lightBackground
-            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-            : NSColor(srgbRed: 0.05, green: 0.07, blue: 0.09, alpha: 1.0)
-        scrollView.appearance = NSAppearance(named: lightBackground ? .aqua : .darkAqua)
+        let palette = EditorColorPalette.palette(for: editorTheme)
+        scrollView.appearance = NSAppearance(named: palette.isLight ? .aqua : .darkAqua)
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = bg
+        scrollView.backgroundColor = palette.editorBackground
 
-        textView.lightBackground = lightBackground
+        textView.editorTheme = editorTheme
+        textView.lightBackground = palette.isLight
         textView.drawsBackground = true
-        textView.backgroundColor = bg
-        textView.insertionPointColor = lightBackground
-            ? NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 1.0)
-            : NSColor.white
+        textView.backgroundColor = palette.editorBackground
+        textView.insertionPointColor = palette.insertionPoint
         textView.selectedTextAttributes = [
-            .backgroundColor: lightBackground
-                ? NSColor(srgbRed: 0.74, green: 0.85, blue: 1.0, alpha: 0.65)
-                : NSColor(srgbRed: 0.18, green: 0.36, blue: 0.65, alpha: 0.65)
+            .backgroundColor: palette.selectionBackground
         ]
-        gutter?.lightBackground = lightBackground
+        gutter?.editorTheme = editorTheme
+        gutter?.lightBackground = palette.isLight
     }
 
     public func makeNSView(context: Context) -> NSScrollView {
@@ -882,7 +860,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         context.coordinator.gutterView = gutter
         context.coordinator.lastFontSize = fontSize
         context.coordinator.lastFontName = fontName
-        context.coordinator.lastLightBackground = lightBackground
+        context.coordinator.lastEditorTheme = editorTheme
 
         applyTheme(to: scrollView, textView: textView, gutter: gutter)
 
@@ -891,7 +869,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
             textStorage: textStorage,
             fontSize: fontSize,
             fontName: fontName,
-            lightBackground: lightBackground
+            theme: editorTheme,
+            lightBackground: editorTheme.isLight
         )
         context.coordinator.updateDiagnostics(diagnostics)
 
@@ -919,12 +898,12 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.onApplySpellingFix = onApplySpellingFix
         textView.onIgnoreSpellingWord = onIgnoreSpellingWord
 
-        let themeOrFontChanged = (context.coordinator.lastLightBackground != lightBackground) ||
+        let themeOrFontChanged = (context.coordinator.lastEditorTheme != editorTheme) ||
                                  (context.coordinator.lastFontSize != fontSize) ||
                                  (context.coordinator.lastFontName != fontName)
 
         if themeOrFontChanged {
-            context.coordinator.lastLightBackground = lightBackground
+            context.coordinator.lastEditorTheme = editorTheme
             context.coordinator.lastFontSize = fontSize
             context.coordinator.lastFontName = fontName
             textView.editorFontSize = fontSize
@@ -966,7 +945,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                 textStorage: textStorage,
                 fontSize: fontSize,
                 fontName: fontName,
-                lightBackground: lightBackground
+                theme: editorTheme,
+                lightBackground: editorTheme.isLight
             )
             textView.selectedRanges = adjustedRanges
             textView.needsDisplay = true
@@ -1002,7 +982,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         var isEditingText = false
         var lastFontSize: CGFloat = 13.5
         var lastFontName: String = ""
-        var lastLightBackground: Bool = true
+        var lastEditorTheme: EditorTheme = .studioLight
         var lastHandledInsertionID: UUID?
 
         let popupController = AutoCompletePopupController()
@@ -1034,7 +1014,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                 textStorage: textStorage,
                 fontSize: parent.fontSize,
                 fontName: parent.fontName,
-                lightBackground: parent.lightBackground
+                theme: parent.editorTheme,
+                lightBackground: parent.editorTheme.isLight
             )
             updateCursorLine()
             refreshAutoComplete()
@@ -1193,7 +1174,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                     textStorage: textStorage,
                     fontSize: parent.fontSize,
                     fontName: parent.fontName,
-                    lightBackground: parent.lightBackground
+                    theme: parent.editorTheme,
+                    lightBackground: parent.editorTheme.isLight
                 )
                 updateCursorLine()
                 textView.needsDisplay = true
@@ -1279,7 +1261,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                     textStorage: textStorage,
                     fontSize: parent.fontSize,
                     fontName: parent.fontName,
-                    lightBackground: parent.lightBackground
+                    theme: parent.editorTheme,
+                    lightBackground: parent.editorTheme.isLight
                 )
                 updateCursorLine()
                 textView.scrollRangeToVisible(NSRange(location: targetCaret, length: 0))

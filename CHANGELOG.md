@@ -2,6 +2,20 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.3.5] — 2026-11-30
+
+### Added & Improved
+- **Curated Multi-Theme Code Editor Suite (macOS & Windows/Tauri)**:
+  - Added 8 curated code editor themes (`EditorTheme` and `EditorColorPalette`) with tailored LaTeX3 (`expl3` / `xparse`), inline math, environment, parameter token, comment, gutter, active line, and ghost completion color palettes:
+    - **Light Themes**: **Studio Light**, **Solarized Light**, and **Sepia Paper**.
+    - **Dark Themes**: **Studio Dark**, **Dracula**, **Monokai Pro**, **Nord**, and **Solarized Dark**.
+  - Updated the macOS editor header bar with a grouped **Light Themes / Dark Themes** dropdown picker and swatch indicator, added a 2-column visual theme selector grid with live preview in `EditorFontPopoverView`, and updated the **View → Editing Pane Theme** menu.
+  - Added matching 8-theme support and `localStorage` persistence (`latexap.desktop.editorTheme`) to the CodeMirror 6 editor in the cross-platform Tauri desktop app (`desktop/`).
+  - Persisted `editorTheme` (`LaTeXaP.editorTheme`) in `UserDefaults` with automatic two-way compatibility sync with `useLightEditorBackground`.
+- Bumped application version to `0.3.5` (Build `10`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.3.5-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.3.4] — 2026-11-29
 
 ### Added & Fixed

@@ -774,12 +774,12 @@ public struct MainWorkspaceView: View {
             Divider()
 
             List {
-                Section("Editor Typography") {
+                Section("Editor Typography & Theme") {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(viewModel.editorFontName.isEmpty ? "System Monospaced" : viewModel.editorFontName)
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("\(String(format: "%.1f", viewModel.editorFontSize)) pt")
+                            Text("\(String(format: "%.1f", viewModel.editorFontSize)) pt • \(viewModel.editorTheme.displayName)")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -1535,6 +1535,7 @@ public struct MainWorkspaceView: View {
                 bibEntries: viewModel.bibEntries,
                 spellingIssues: viewModel.spellingIssues,
                 spellCheckEnabled: viewModel.proseSpellCheckEnabled,
+                editorTheme: viewModel.editorTheme,
                 lightBackground: viewModel.useLightEditorBackground,
                 onDropImageFile: { droppedURL in
                     viewModel.handleDroppedImageURL(droppedURL)
@@ -1716,95 +1717,71 @@ public struct MainWorkspaceView: View {
     }
 
     private var editorThemeSegmentedControl: some View {
-        HStack(spacing: 2) {
-            Button {
-                viewModel.useLightEditorBackground = true
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "sun.max.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(viewModel.useLightEditorBackground ? Color.orange : Color.secondary)
-                    Text("Light")
-                        .font(.system(size: 10.5, weight: viewModel.useLightEditorBackground ? .semibold : .medium))
-                        .foregroundStyle(viewModel.useLightEditorBackground ? Color.primary : Color.secondary)
-                        .lineLimit(1)
+        Menu {
+            Section("Light Themes") {
+                ForEach(EditorTheme.lightThemes) { theme in
+                    Button {
+                        viewModel.editorTheme = theme
+                    } label: {
+                        HStack {
+                            Label(theme.displayName, systemImage: theme.iconName)
+                            if viewModel.editorTheme == theme {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule()
-                        .fill(
-                            viewModel.useLightEditorBackground
-                                ? Color.accentColor.opacity(0.20)
-                                : Color.clear
-                        )
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            viewModel.useLightEditorBackground
-                                ? Color.accentColor.opacity(0.60)
-                                : Color.clear,
-                            lineWidth: 1
-                        )
-                )
-                .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("Switch LaTeX editing pane to Light theme")
-            .accessibilityLabel("Editing pane Light theme")
-            .accessibilityValue(viewModel.useLightEditorBackground ? "Selected" : "Not selected")
 
-            Button {
-                viewModel.useLightEditorBackground = false
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "moon.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(!viewModel.useLightEditorBackground ? Color.cyan : Color.secondary)
-                    Text("Dark")
-                        .font(.system(size: 10.5, weight: !viewModel.useLightEditorBackground ? .semibold : .medium))
-                        .foregroundStyle(!viewModel.useLightEditorBackground ? Color.primary : Color.secondary)
-                        .lineLimit(1)
+            Section("Dark Themes") {
+                ForEach(EditorTheme.darkThemes) { theme in
+                    Button {
+                        viewModel.editorTheme = theme
+                    } label: {
+                        HStack {
+                            Label(theme.displayName, systemImage: theme.iconName)
+                            if viewModel.editorTheme == theme {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule()
-                        .fill(
-                            !viewModel.useLightEditorBackground
-                                ? Color.accentColor.opacity(0.20)
-                                : Color.clear
-                        )
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            !viewModel.useLightEditorBackground
-                                ? Color.accentColor.opacity(0.60)
-                                : Color.clear,
-                            lineWidth: 1
-                        )
-                )
-                .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("Switch LaTeX editing pane to Dark theme")
-            .accessibilityLabel("Editing pane Dark theme")
-            .accessibilityValue(!viewModel.useLightEditorBackground ? "Selected" : "Not selected")
+        } label: {
+            let palette = EditorColorPalette.palette(for: viewModel.editorTheme)
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(Color(nsColor: palette.editorBackground))
+                    .frame(width: 10, height: 10)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color(nsColor: palette.expl3CommandColor), lineWidth: 1.5)
+                    )
+                Image(systemName: viewModel.editorTheme.iconName)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(viewModel.editorTheme.isLight ? Color.orange : Color.cyan)
+                Text(viewModel.editorTheme.displayName)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(Color.secondary.opacity(0.12))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.secondary.opacity(0.24), lineWidth: 1)
+            )
         }
-        .padding(2)
-        .background(
-            Capsule()
-                .fill(Color.secondary.opacity(0.12))
-        )
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.secondary.opacity(0.24), lineWidth: 1)
-        )
+        .menuStyle(.borderlessButton)
         .fixedSize()
+        .help("Select Code Editor Theme (\(viewModel.editorTheme.displayName))")
+        .accessibilityLabel("Code editor theme")
+        .accessibilityValue(viewModel.editorTheme.displayName)
+        .accessibilityHint("Opens menu to choose from light and dark code editor themes")
     }
 
     @ViewBuilder

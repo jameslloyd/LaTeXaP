@@ -21,13 +21,13 @@ import {
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { searchKeymap } from "@codemirror/search";
 import { tags } from "@lezer/highlight";
-import type { LaTeXDiagnostic } from "../types";
+import type { EditorThemeId, LaTeXDiagnostic } from "../types";
 
 interface LaTeXEditorProps {
   value: string;
   onChange: (next: string) => void;
   diagnostics: LaTeXDiagnostic[];
-  theme: "light" | "dark";
+  theme: EditorThemeId;
   fontSize?: number;
   jumpRequest: { line: number; seq: number } | null;
   insertRequest?: { text: string; seq: number } | null;
@@ -105,66 +105,242 @@ function latexCompletions(context: CompletionContext) {
   };
 }
 
-const lightHighlight = HighlightStyle.define([
-  { tag: tags.comment, color: "#64748b", fontStyle: "italic" },
-  { tag: tags.keyword, color: "#283593", fontWeight: "600" },
-  { tag: tags.typeName, color: "#00796b", fontWeight: "600" },
-  { tag: tags.variableName, color: "#c2410c", fontWeight: "600" },
-  { tag: tags.string, color: "#7c2d12" },
-  { tag: tags.bracket, color: "#4f46e5" },
-  { tag: tags.number, color: "#0369a1" },
-]);
+interface CodeMirrorPalette {
+  isDark: boolean;
+  bg: string;
+  fg: string;
+  caret: string;
+  gutterBg: string;
+  gutterFg: string;
+  gutterBorder: string;
+  activeLine: string;
+  activeLineGutterBg: string;
+  activeLineGutterFg: string;
+  selectionBg: string;
+  comment: string;
+  keyword: string;
+  typeName: string;
+  variableName: string;
+  string: string;
+  bracket: string;
+  number: string;
+}
 
-const darkHighlight = HighlightStyle.define([
-  { tag: tags.comment, color: "#94a3b8", fontStyle: "italic" },
-  { tag: tags.keyword, color: "#9fa8da", fontWeight: "600" },
-  { tag: tags.typeName, color: "#4db6ac", fontWeight: "600" },
-  { tag: tags.variableName, color: "#fb923c", fontWeight: "600" },
-  { tag: tags.string, color: "#fde68a" },
-  { tag: tags.bracket, color: "#818cf8" },
-  { tag: tags.number, color: "#38bdf8" },
-]);
+const THEME_PALETTES: Record<EditorThemeId, CodeMirrorPalette> = {
+  studioLight: {
+    isDark: false,
+    bg: "#ffffff",
+    fg: "#0f172a",
+    caret: "#283593",
+    gutterBg: "#f1f5f9",
+    gutterFg: "#64748b",
+    gutterBorder: "#e2e8f0",
+    activeLine: "rgba(57, 73, 171, 0.06)",
+    activeLineGutterBg: "rgba(57, 73, 171, 0.12)",
+    activeLineGutterFg: "#0f172a",
+    selectionBg: "rgba(189, 217, 255, 0.65)",
+    comment: "#455973",
+    keyword: "#035cad",
+    typeName: "#6b21bd",
+    variableName: "#bf123d",
+    string: "#0a7366",
+    bracket: "#1c40c2",
+    number: "#b54508",
+  },
+  solarizedLight: {
+    isDark: false,
+    bg: "#fdf6e3",
+    fg: "#657b83",
+    caret: "#073642",
+    gutterBg: "#eee8d5",
+    gutterFg: "#93a1a1",
+    gutterBorder: "#d7d0bd",
+    activeLine: "#eee8d5",
+    activeLineGutterBg: "#e2dbc6",
+    activeLineGutterFg: "#073642",
+    selectionBg: "rgba(211, 203, 183, 0.65)",
+    comment: "#93a1a1",
+    keyword: "#268bd2",
+    typeName: "#6c71c4",
+    variableName: "#d33682",
+    string: "#2aa198",
+    bracket: "#859900",
+    number: "#cb4b16",
+  },
+  sepiaPaper: {
+    isDark: false,
+    bg: "#faf4e8",
+    fg: "#2c221e",
+    caret: "#2c221e",
+    gutterBg: "#f3ebdc",
+    gutterFg: "#877869",
+    gutterBorder: "#ded2be",
+    activeLine: "#f2e9d8",
+    activeLineGutterBg: "#e9deca",
+    activeLineGutterFg: "#2c221e",
+    selectionBg: "rgba(219, 198, 168, 0.65)",
+    comment: "#7e7162",
+    keyword: "#1c4e94",
+    typeName: "#682a92",
+    variableName: "#a81c30",
+    string: "#146c54",
+    bracket: "#7a2e0e",
+    number: "#b0520c",
+  },
+  studioDark: {
+    isDark: true,
+    bg: "#131722",
+    fg: "#e2e8f0",
+    caret: "#4db6ac",
+    gutterBg: "#171c29",
+    gutterFg: "#64748b",
+    gutterBorder: "#262e42",
+    activeLine: "rgba(79, 70, 229, 0.14)",
+    activeLineGutterBg: "rgba(79, 70, 229, 0.22)",
+    activeLineGutterFg: "#e2e8f0",
+    selectionBg: "rgba(46, 92, 166, 0.55)",
+    comment: "#94a3b8",
+    keyword: "#78c2ff",
+    typeName: "#d6a6ff",
+    variableName: "#ff7a94",
+    string: "#57dbc7",
+    bracket: "#a6b8ff",
+    number: "#ffad59",
+  },
+  dracula: {
+    isDark: true,
+    bg: "#282a36",
+    fg: "#f8f8f2",
+    caret: "#ff79c6",
+    gutterBg: "#21222c",
+    gutterFg: "#6272a4",
+    gutterBorder: "#44475a",
+    activeLine: "#343746",
+    activeLineGutterBg: "#343746",
+    activeLineGutterFg: "#f8f8f2",
+    selectionBg: "rgba(68, 71, 90, 0.85)",
+    comment: "#6272a4",
+    keyword: "#8be9fd",
+    typeName: "#bd93f9",
+    variableName: "#ffb86c",
+    string: "#f1fa8c",
+    bracket: "#ff79c6",
+    number: "#50fa7b",
+  },
+  monokai: {
+    isDark: true,
+    bg: "#272822",
+    fg: "#f8f8f2",
+    caret: "#f8f8f0",
+    gutterBg: "#1f201b",
+    gutterFg: "#90908a",
+    gutterBorder: "#3e3d32",
+    activeLine: "#34352d",
+    activeLineGutterBg: "#34352d",
+    activeLineGutterFg: "#f8f8f2",
+    selectionBg: "rgba(73, 72, 62, 0.85)",
+    comment: "#75715e",
+    keyword: "#66d9ef",
+    typeName: "#ae81ff",
+    variableName: "#fd971f",
+    string: "#e6db74",
+    bracket: "#f92672",
+    number: "#a6e22e",
+  },
+  nord: {
+    isDark: true,
+    bg: "#2e3440",
+    fg: "#d8dee9",
+    caret: "#88c0d0",
+    gutterBg: "#272c36",
+    gutterFg: "#81a1c1",
+    gutterBorder: "#434c5e",
+    activeLine: "#3b4252",
+    activeLineGutterBg: "#3b4252",
+    activeLineGutterFg: "#eceff4",
+    selectionBg: "rgba(67, 76, 94, 0.85)",
+    comment: "#7b88a1",
+    keyword: "#88c0d0",
+    typeName: "#b48ead",
+    variableName: "#d08770",
+    string: "#a3be8c",
+    bracket: "#81a1c1",
+    number: "#ebcb8b",
+  },
+  solarizedDark: {
+    isDark: true,
+    bg: "#002b36",
+    fg: "#93a1a1",
+    caret: "#fdf6e3",
+    gutterBg: "#00232c",
+    gutterFg: "#586e75",
+    gutterBorder: "#124856",
+    activeLine: "#073642",
+    activeLineGutterBg: "#073642",
+    activeLineGutterFg: "#eee8d5",
+    selectionBg: "rgba(7, 54, 66, 0.90)",
+    comment: "#657b83",
+    keyword: "#268bd2",
+    typeName: "#6c71c4",
+    variableName: "#d33682",
+    string: "#2aa198",
+    bracket: "#859900",
+    number: "#cb4b16",
+  },
+};
 
-function makeEditorTheme(mode: "light" | "dark", fontSize = 13.5) {
-  const isDark = mode === "dark";
+function makeEditorTheme(themeId: EditorThemeId, fontSize = 13.5) {
+  const p = THEME_PALETTES[themeId] ?? THEME_PALETTES.studioDark;
+  const highlightStyle = HighlightStyle.define([
+    { tag: tags.comment, color: p.comment, fontStyle: "italic" },
+    { tag: tags.keyword, color: p.keyword, fontWeight: "600" },
+    { tag: tags.typeName, color: p.typeName, fontWeight: "600" },
+    { tag: tags.variableName, color: p.variableName, fontWeight: "600" },
+    { tag: tags.string, color: p.string },
+    { tag: tags.bracket, color: p.bracket, fontWeight: "600" },
+    { tag: tags.number, color: p.number },
+  ]);
+
   return [
     EditorView.theme(
       {
         "&": {
           height: "100%",
-          backgroundColor: isDark ? "#131722" : "#ffffff",
-          color: isDark ? "#e2e8f0" : "#0f172a",
+          backgroundColor: p.bg,
+          color: p.fg,
           fontSize: `${fontSize}px`,
           fontFamily:
             "'Cascadia Code', 'JetBrains Mono', 'SF Mono', Consolas, monospace",
         },
         ".cm-content": {
-          caretColor: isDark ? "#4db6ac" : "#283593",
+          caretColor: p.caret,
           padding: "12px 0",
         },
+        "&.cm-focused .cm-selectionBackground, ::selection": {
+          backgroundColor: `${p.selectionBg} !important`,
+        },
+        ".cm-selectionBackground": {
+          backgroundColor: p.selectionBg,
+        },
         ".cm-gutters": {
-          backgroundColor: isDark ? "#171c29" : "#f8fafc",
-          color: isDark ? "#64748b" : "#94a3b8",
-          borderRight: isDark ? "1px solid #262e42" : "1px solid #e2e8f0",
+          backgroundColor: p.gutterBg,
+          color: p.gutterFg,
+          borderRight: `1px solid ${p.gutterBorder}`,
         },
         ".cm-activeLine": {
-          backgroundColor: isDark
-            ? "rgba(79, 70, 229, 0.14)"
-            : "rgba(57, 73, 171, 0.06)",
+          backgroundColor: p.activeLine,
         },
         ".cm-activeLineGutter": {
-          backgroundColor: isDark
-            ? "rgba(79, 70, 229, 0.22)"
-            : "rgba(57, 73, 171, 0.10)",
-          color: isDark ? "#e2e8f0" : "#1e293b",
+          backgroundColor: p.activeLineGutterBg,
+          color: p.activeLineGutterFg,
         },
         ".cm-cursor": {
-          borderLeftColor: isDark ? "#4db6ac" : "#283593",
+          borderLeftColor: p.caret,
         },
       },
-      { dark: isDark }
+      { dark: p.isDark }
     ),
-    syntaxHighlighting(isDark ? darkHighlight : lightHighlight),
+    syntaxHighlighting(highlightStyle),
   ];
 }
 
@@ -295,10 +471,12 @@ export function LaTeXEditor({
     view.focus();
   }, [insertRequest]);
 
+  const isDarkTheme = (THEME_PALETTES[theme] ?? THEME_PALETTES.studioDark).isDark;
+
   return (
     <div
       ref={hostRef}
-      className={`editor-host ${theme === "dark" ? "editor-dark" : "editor-light"}`}
+      className={`editor-host ${isDarkTheme ? "editor-dark" : "editor-light"}`}
     />
   );
 }

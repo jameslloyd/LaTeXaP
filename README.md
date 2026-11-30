@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.3.4</strong> (Build 9) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.3.5</strong> (Build 10) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 ---
@@ -61,7 +61,7 @@
 6. **Custom Fonts & Editor Typography (`v0.1.2`)**
    - **Font Manager (`⇧⌘F`) & Fonts Sidebar Tab**: Import local `.ttf`, `.otf`, and `.ttc` font files (via **View → Add Custom Font...**, **Add Font...**, or drag-and-drop), preview live customizable specimens (`10–36 pt`, Light/Dark surface), rename, and safely remove managed fonts with reference-aware confirmation.
    - **XeTeX (`fontspec`) & CTAN Font Presets**: Apply custom fonts or macOS system fonts directly to your document's **Main** (`\setmainfont`), **Sans** (`\setsansfont`), **Mono** (`\setmonofont`), or named **`\newfontfamily`** preamble roles, or insert one-click CTAN font packages (`libertinus`, `ebgaramond`, `fira`, `plex`, `lmodern`, `tgpagella`). Managed fonts are stored non-invasively in `~/Library/Application Support/LaTeXaP/Fonts/` and automatically exposed to Tectonic.
-   - **Code Editor Font Picker & Light/Dark Theme Switcher**: Choose System Monospaced, any macOS monospaced font, or an imported custom font (`10–24 pt`), and switch the editing pane between Light and Dark themes from the editor header bar.
+   - **Code Editor Font Picker & Multi-Theme Switcher (`v0.3.5`)**: Choose System Monospaced, any macOS monospaced font, or an imported custom font (`10–24 pt`), and switch the editing pane between 8 curated light and dark themes (**Studio Light**, **Solarized Light**, **Sepia Paper**, **Studio Dark**, **Dracula**, **Monokai Pro**, **Nord**, and **Solarized Dark**) from the editor header bar, font popover, or **View → Editing Pane Theme** menu.
 
 7. **PDF & Submission Export + In-App Auto-Updater (`v0.3.4`)**
    - Export compiled PDF documents (**Export PDF** / `⇧⌘E`) or self-contained submission packages (**Export Submission Bundle (.zip)** / `⌥⇧⌘E`).

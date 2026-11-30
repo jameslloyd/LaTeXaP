@@ -55,92 +55,22 @@ public struct EditorFontPopoverView: View {
                 .accessibilityHint("Restores System Monospaced font at 13.5 points")
             }
 
-            // Editing Pane Theme (Light / Dark)
-            VStack(alignment: .leading, spacing: 6) {
+            // Editing Pane Theme Selector
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Editing Pane Theme")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text(viewModel.useLightEditorBackground ? "Light" : "Dark")
+                    Text(viewModel.editorTheme.displayName)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
 
-                HStack(spacing: 6) {
-                    Button {
-                        viewModel.useLightEditorBackground = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sun.max.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(viewModel.useLightEditorBackground ? Color.orange : Color.secondary)
-                            Text("Light Theme")
-                                .font(.system(size: 11.5, weight: viewModel.useLightEditorBackground ? .semibold : .medium))
-                                .foregroundStyle(viewModel.useLightEditorBackground ? Color.primary : Color.secondary)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(
-                                    viewModel.useLightEditorBackground
-                                        ? Color.accentColor.opacity(0.18)
-                                        : Color(NSColor.textBackgroundColor).opacity(0.5)
-                                )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(
-                                    viewModel.useLightEditorBackground
-                                        ? Color.accentColor.opacity(0.65)
-                                        : Color.secondary.opacity(0.22),
-                                    lineWidth: 1
-                                )
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 6))
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    ForEach(EditorTheme.allCases) { theme in
+                        themeButton(theme)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Light editing pane theme")
-                    .accessibilityValue(viewModel.useLightEditorBackground ? "Selected" : "Not selected")
-
-                    Button {
-                        viewModel.useLightEditorBackground = false
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "moon.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(!viewModel.useLightEditorBackground ? Color.cyan : Color.secondary)
-                            Text("Dark Theme")
-                                .font(.system(size: 11.5, weight: !viewModel.useLightEditorBackground ? .semibold : .medium))
-                                .foregroundStyle(!viewModel.useLightEditorBackground ? Color.primary : Color.secondary)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(
-                                    !viewModel.useLightEditorBackground
-                                        ? Color.accentColor.opacity(0.18)
-                                        : Color(NSColor.textBackgroundColor).opacity(0.5)
-                                )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(
-                                    !viewModel.useLightEditorBackground
-                                        ? Color.accentColor.opacity(0.65)
-                                        : Color.secondary.opacity(0.22),
-                                    lineWidth: 1
-                                )
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dark editing pane theme")
-                    .accessibilityValue(!viewModel.useLightEditorBackground ? "Selected" : "Not selected")
                 }
             }
             .padding(10)
@@ -189,6 +119,7 @@ public struct EditorFontPopoverView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
             // Mini live preview
+            let previewPalette = EditorColorPalette.palette(for: viewModel.editorTheme)
             VStack(alignment: .leading, spacing: 4) {
                 Text("PREVIEW")
                     .font(.caption2.weight(.semibold))
@@ -200,20 +131,12 @@ public struct EditorFontPopoverView: View {
                         size: min(16, max(11, viewModel.editorFontSize)),
                         weight: .regular
                     )))
-                    .foregroundStyle(
-                        viewModel.useLightEditorBackground
-                            ? Color(red: 0.06, green: 0.09, blue: 0.16)
-                            : Color(red: 0.94, green: 0.96, blue: 0.99)
-                    )
+                    .foregroundStyle(Color(nsColor: previewPalette.baseText))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
-                    .background(
-                        viewModel.useLightEditorBackground
-                            ? Color.white
-                            : Color(red: 0.05, green: 0.07, blue: 0.09)
-                    )
+                    .background(Color(nsColor: previewPalette.editorBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
@@ -365,6 +288,55 @@ public struct EditorFontPopoverView: View {
         }
         .padding(14)
         .frame(width: 320)
+    }
+
+    private func themeButton(_ theme: EditorTheme) -> some View {
+        let isSelected = (viewModel.editorTheme == theme)
+        let palette = EditorColorPalette.palette(for: theme)
+
+        return Button {
+            viewModel.editorTheme = theme
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color(nsColor: palette.editorBackground))
+                    .frame(width: 12, height: 12)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color(nsColor: palette.expl3CommandColor), lineWidth: 2)
+                    )
+
+                Text(theme.displayName)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.18)
+                            : Color(NSColor.textBackgroundColor).opacity(0.5)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(
+                        isSelected
+                            ? Color.accentColor.opacity(0.65)
+                            : Color.secondary.opacity(0.22),
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(theme.displayName) editing pane theme")
+        .accessibilityValue(isSelected ? "Selected" : "Not selected")
     }
 
     private func sectionHeader(_ title: String) -> some View {

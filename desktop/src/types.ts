@@ -1,5 +1,82 @@
 export type DiagnosticSeverity = "error" | "warning";
 
+export type EditorThemeId =
+  | "studioLight"
+  | "solarizedLight"
+  | "sepiaPaper"
+  | "studioDark"
+  | "dracula"
+  | "monokai"
+  | "nord"
+  | "solarizedDark";
+
+export interface EditorThemeOption {
+  id: EditorThemeId;
+  label: string;
+  isLight: boolean;
+  swatchBg: string;
+  swatchAccent: string;
+}
+
+export const EDITOR_THEME_OPTIONS: EditorThemeOption[] = [
+  {
+    id: "studioLight",
+    label: "Studio Light",
+    isLight: true,
+    swatchBg: "#ffffff",
+    swatchAccent: "#6b21bd",
+  },
+  {
+    id: "solarizedLight",
+    label: "Solarized Light",
+    isLight: true,
+    swatchBg: "#fdf6e3",
+    swatchAccent: "#268bd2",
+  },
+  {
+    id: "sepiaPaper",
+    label: "Sepia Paper",
+    isLight: true,
+    swatchBg: "#faf4e8",
+    swatchAccent: "#7a2e0e",
+  },
+  {
+    id: "studioDark",
+    label: "Studio Dark",
+    isLight: false,
+    swatchBg: "#131722",
+    swatchAccent: "#4db6ac",
+  },
+  {
+    id: "dracula",
+    label: "Dracula",
+    isLight: false,
+    swatchBg: "#282a36",
+    swatchAccent: "#ff79c6",
+  },
+  {
+    id: "monokai",
+    label: "Monokai Pro",
+    isLight: false,
+    swatchBg: "#272822",
+    swatchAccent: "#a6e22e",
+  },
+  {
+    id: "nord",
+    label: "Nord",
+    isLight: false,
+    swatchBg: "#2e3440",
+    swatchAccent: "#88c0d0",
+  },
+  {
+    id: "solarizedDark",
+    label: "Solarized Dark",
+    isLight: false,
+    swatchBg: "#002b36",
+    swatchAccent: "#2aa198",
+  },
+];
+
 export interface LaTeXDiagnostic {
   severity: DiagnosticSeverity;
   line: number | null;
