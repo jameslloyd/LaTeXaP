@@ -1004,3 +1004,80 @@ body,
   align-items: center;
   gap: 5px;
 }
+
+/* Cursor-Anchored Clipboard Figure Assistant Popover */
+.popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: transparent;
+}
+
+.clipboard-figure-popover {
+  position: fixed;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.38);
+  overflow: hidden;
+}
+
+.clipboard-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.clipboard-thumb {
+  width: 96px;
+  height: 72px;
+  object-fit: contain;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-app);
+  flex-shrink: 0;
+}
+
+.clipboard-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Cursor-Anchored Clipboard Figure Assistant Popover */
+.popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: transparent;
+}
+
+.clipboard-figure-popover {
+  position: fixed;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+}
+
+.clipboard-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.clipboard-thumb {
+  width: 84px;
+  height: 64px;
+  object-fit: contain;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-app);
+  flex-shrink: 0;
+}

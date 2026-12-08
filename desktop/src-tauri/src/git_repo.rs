@@ -1104,6 +1104,43 @@ pub fn import_figure_file(
     Ok(format!("figures/{safe_name}"))
 }
 
+pub fn save_clipboard_figure_bytes(
+    base64_data: &str,
+    file_name: &str,
+    dest_dir: &Path,
+) -> Result<String, String> {
+    let bytes = BASE64
+        .decode(base64_data.trim())
+        .map_err(|e| format!("Invalid clipboard image data: {e}"))?;
+    if bytes.is_empty() || bytes.len() > 50 * 1024 * 1024 {
+        return Err("Clipboard image is empty or exceeds the 50 MB safety limit.".to_string());
+    }
+    let figures_dir = dest_dir.join("figures");
+    fs::create_dir_all(&figures_dir)
+        .map_err(|e| format!("Failed to create figures directory: {e}"))?;
+    let trimmed = file_name.trim();
+    let with_ext = if trimmed.is_empty() {
+        "pasted-figure.png".to_string()
+    } else if trimmed.contains('.') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.png")
+    };
+    let safe_name: String = with_ext
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dest = figures_dir.join(&safe_name);
+    fs::write(&dest, bytes).map_err(|e| format!("Failed to save clipboard figure: {e}"))?;
+    Ok(format!("figures/{safe_name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

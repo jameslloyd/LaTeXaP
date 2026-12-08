@@ -37,6 +37,7 @@ private final class MainWorkspaceUIState: ObservableObject {
     @Published var showDirtySwitchAlert: Bool = false
     @Published var projectPendingDeletion: AcademicProjectDescriptor? = nil
     @Published var showDeleteProjectConfirm: Bool = false
+    var clipboardFigurePopover: NSPopover? = nil
 }
 
 public struct MainWorkspaceView: View {
@@ -55,6 +56,38 @@ public struct MainWorkspaceView: View {
 
     public init(viewModel: DocumentViewModel) {
         self.viewModel = viewModel
+    }
+
+    private func presentClipboardFigurePopover(
+        payload: ClipboardImagePayload,
+        cursorRect: NSRect,
+        anchorView: NSView
+    ) {
+        let imageURL: URL?
+        switch payload {
+        case .fileURL(let url):
+            imageURL = DocumentViewModel.validatedDroppedImageURL(url)
+        case .pngData(let data):
+            imageURL = viewModel.stageClipboardImageData(data)
+        }
+        guard let imageURL else { return }
+
+        uiState.clipboardFigurePopover?.performClose(nil)
+        viewModel.pendingDroppedFigureURL = imageURL
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        let contentView = FigureAssistantSheetView(
+            viewModel: viewModel,
+            isFromClipboard: true,
+            onDismissOverride: {
+                popover.performClose(nil)
+            }
+        )
+        popover.contentViewController = NSHostingController(rootView: contentView)
+        popover.show(relativeTo: cursorRect, of: anchorView, preferredEdge: .maxY)
+        uiState.clipboardFigurePopover = popover
     }
 
     public var body: some View {
@@ -365,6 +398,9 @@ public struct MainWorkspaceView: View {
             isHistoryTriggerFocused = true
         }) {
             ProjectHistorySheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.showBibEntryEditorSheet) {
+            BibEntryEditorSheetView(viewModel: viewModel)
         }
         .alert("Unsaved Changes in Current Project", isPresented: $uiState.showDirtySwitchAlert, presenting: uiState.pendingProjectToSwitch) { nextProject in
             Button("Save & Commit, Then Switch") {
@@ -974,6 +1010,17 @@ public struct MainWorkspaceView: View {
                     Spacer()
 
                     Button {
+                        viewModel.openNewBibEntrySheet()
+                    } label: {
+                        Label("New Entry", systemImage: "plus")
+                            .font(.caption)
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("Add new bibliography entry")
+                    .accessibilityHint("Opens form to create a new BibTeX entry")
+
+                    Button {
                         viewModel.importBibFileViaPanel()
                     } label: {
                         Label("Import .bib", systemImage: "doc.badge.plus")
@@ -983,6 +1030,26 @@ public struct MainWorkspaceView: View {
                     .accessibilityLabel("Import BibTeX file")
                     .accessibilityHint("Choose a .bib file to merge into your bibliography")
                 }
+
+                Button {
+                    viewModel.activeEditorTarget = (viewModel.activeEditorTarget == .bib) ? .tex : .bib
+                } label: {
+                    Label(
+                        viewModel.activeEditorTarget == .bib
+                            ? "Switch Editor Back to .tex"
+                            : "Edit Raw \(viewModel.activeProject?.bibFile ?? "references.bib") in Code Editor",
+                        systemImage: viewModel.activeEditorTarget == .bib ? "doc.text" : "books.vertical"
+                    )
+                    .font(.caption)
+                    .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .accessibilityLabel(
+                    viewModel.activeEditorTarget == .bib
+                        ? "Switch editor back to main LaTeX document"
+                        : "Open references.bib in code editor"
+                )
 
                 Text("SMART CITATION LOOKUP")
                     .font(.caption2.weight(.semibold))
@@ -1208,6 +1275,37 @@ public struct MainWorkspaceView: View {
                                         }
                                         .controlSize(.mini)
                                         .accessibilityLabel("Insert textcite command for \(entry.key)")
+
+                                        Spacer()
+
+                                        if entry.entryType != "bibitem" {
+                                            Button {
+                                                viewModel.openEditBibEntrySheet(entry)
+                                            } label: {
+                                                Image(systemName: "pencil")
+                                            }
+                                            .controlSize(.mini)
+                                            .help("Edit BibTeX entry '\(entry.key)'")
+                                            .accessibilityLabel("Edit entry \(entry.key)")
+
+                                            Button {
+                                                _ = viewModel.duplicateBibEntry(key: entry.key)
+                                            } label: {
+                                                Image(systemName: "plus.square.on.square")
+                                            }
+                                            .controlSize(.mini)
+                                            .help("Duplicate BibTeX entry '\(entry.key)'")
+                                            .accessibilityLabel("Duplicate entry \(entry.key)")
+
+                                            Button(role: .destructive) {
+                                                _ = viewModel.deleteBibEntry(key: entry.key)
+                                            } label: {
+                                                Image(systemName: "trash")
+                                            }
+                                            .controlSize(.mini)
+                                            .help("Delete BibTeX entry '\(entry.key)'")
+                                            .accessibilityLabel("Delete entry \(entry.key)")
+                                        }
                                     }
                                 }
                                 .padding(.vertical, 3)
@@ -1436,16 +1534,83 @@ public struct MainWorkspaceView: View {
     // MARK: - Editor & PDF Panes
 
     private var editorPane: some View {
-        VStack(spacing: 0) {
+        let texFileName = viewModel.currentFileURL?.lastPathComponent ?? "Untitled.tex"
+        let bibFileName = viewModel.activeProject?.bibFile ?? "references.bib"
+        let isEditingBib = (viewModel.activeEditorTarget == .bib)
+        let activeTextBinding: Binding<String> = isEditingBib
+            ? $viewModel.managedBibContent
+            : $viewModel.sourceText
+
+        return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .foregroundStyle(.secondary)
-                    Text(viewModel.currentFileURL?.lastPathComponent ?? "Untitled.tex")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if !viewModel.rubricTargets.studentModeHideExpl3 {
+                HStack(spacing: 4) {
+                    Button {
+                        viewModel.activeEditorTarget = .tex
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            Text(texFileName)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .font(.system(size: 11.5, weight: !isEditingBib ? .semibold : .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule()
+                                .fill(!isEditingBib ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(!isEditingBib ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit main LaTeX document (\(texFileName))")
+                    .accessibilityLabel("Edit \(texFileName)")
+
+                    Button {
+                        viewModel.activeEditorTarget = .bib
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "books.vertical")
+                            Text(bibFileName)
+                                .lineLimit(1)
+                            Text("\(viewModel.bibEntries.filter { $0.entryType != "bibitem" }.count)")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.pink.opacity(0.18))
+                                .foregroundStyle(.pink)
+                                .clipShape(Capsule())
+                        }
+                        .font(.system(size: 11.5, weight: isEditingBib ? .semibold : .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule()
+                                .fill(isEditingBib ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(isEditingBib ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit bibliography file (\(bibFileName))")
+                    .accessibilityLabel("Edit \(bibFileName)")
+
+                    if isEditingBib {
+                        Button {
+                            viewModel.openNewBibEntrySheet()
+                        } label: {
+                            Label("Add Entry", systemImage: "plus")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .controlSize(.mini)
+                        .buttonStyle(.bordered)
+                        .help("Add a structured BibTeX entry via form")
+                    } else if !viewModel.rubricTargets.studentModeHideExpl3 {
                         Text("• LaTeX3")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -1524,21 +1689,24 @@ public struct MainWorkspaceView: View {
             Divider()
 
             LaTeXCodeEditorView(
-                text: $viewModel.sourceText,
+                text: activeTextBinding,
                 cursorLine: $viewModel.cursorLine,
                 jumpToLineRequest: $viewModel.jumpToLineRequest,
                 pendingInsertion: $viewModel.pendingEditorInsertion,
-                diagnostics: viewModel.diagnostics,
+                diagnostics: isEditingBib ? [] : viewModel.diagnostics,
                 fontSize: viewModel.editorFontSize,
                 fontName: viewModel.editorFontName,
                 customFonts: viewModel.customFonts,
                 bibEntries: viewModel.bibEntries,
-                spellingIssues: viewModel.spellingIssues,
-                spellCheckEnabled: viewModel.proseSpellCheckEnabled,
+                spellingIssues: isEditingBib ? [] : viewModel.spellingIssues,
+                spellCheckEnabled: !isEditingBib && viewModel.proseSpellCheckEnabled,
                 editorTheme: viewModel.editorTheme,
                 lightBackground: viewModel.useLightEditorBackground,
                 onDropImageFile: { droppedURL in
                     viewModel.handleDroppedImageURL(droppedURL)
+                },
+                onPasteImage: { payload, cursorRect, anchorView in
+                    presentClipboardFigurePopover(payload: payload, cursorRect: cursorRect, anchorView: anchorView)
                 },
                 onDropFontFiles: { droppedFontURLs in
                     viewModel.importCustomFonts(urls: droppedFontURLs)

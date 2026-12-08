@@ -16,8 +16,9 @@ use crate::fonts::{delete_managed_font, fonts_root_dir, import_font_file, list_m
 use crate::git_repo::{
     connect_repo, create_project, detect_gh_cli_token, fetch_remote_status, import_figure_file,
     list_project_history, open_project_files, restore_project_commit, save_and_commit_project,
-    sync_repo, AcademicProjectDescriptor, CommitSyncResponse, ConnectRepoResponse, GitCommitRecord,
-    GitHubWorkspaceManifest, GitRepoConnection, GitSyncStatus, ProjectFilesPayload,
+    save_clipboard_figure_bytes, sync_repo, AcademicProjectDescriptor, CommitSyncResponse,
+    ConnectRepoResponse, GitCommitRecord, GitHubWorkspaceManifest, GitRepoConnection,
+    GitSyncStatus, ProjectFilesPayload,
 };
 use crate::synctex::{backward_lookup, forward_lookup, SyncTeXBox, SyncTeXIndex};
 use crate::tectonic::{compile_latex_source, locate_tectonic_binary, CompileResult, EngineInfo};
@@ -146,13 +147,27 @@ fn import_figure(source_path: String, document_path: Option<String>) -> Result<S
 }
 
 #[tauri::command]
+fn save_clipboard_figure(
+    base64_data: String,
+    file_name: String,
+    document_path: Option<String>,
+) -> Result<String, String> {
+    let dest_dir = document_path
+        .as_deref()
+        .map(PathBuf::from)
+        .and_then(|p| p.parent().map(|parent| parent.to_path_buf()))
+        .unwrap_or_else(|| std::env::temp_dir().join("LaTeXaP-TempFigures"));
+    save_clipboard_figure_bytes(&base64_data, &file_name, &dest_dir)
+}
+
+#[tauri::command]
 async fn search_crossref(query: String) -> Result<serde_json::Value, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(serde_json::json!([]));
     }
     let client = reqwest::Client::builder()
-        .user_agent("LaTeXaP-Desktop/0.3.5 (mailto:latexap@example.com)")
+        .user_agent("LaTeXaP-Desktop/0.3.6 (mailto:latexap@example.com)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -334,6 +349,7 @@ pub fn run() {
             import_font,
             remove_font,
             import_figure,
+            save_clipboard_figure,
             search_crossref,
             git_detect_gh_cli,
             git_connect_repo,

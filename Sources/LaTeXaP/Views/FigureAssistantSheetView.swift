@@ -12,6 +12,7 @@ private enum FigureAssistantFocusField: Hashable {
 private final class FigureAssistantUIState: ObservableObject {
     @Published var primaryURL: URL?
     @Published var secondaryURL: URL?
+    @Published var customFileName: String = ""
     @Published var isSubfigureMode: Bool = false
     @Published var widthFraction: Double = 0.75
     @Published var placement: String = "htbp"
@@ -23,13 +24,16 @@ private final class FigureAssistantUIState: ObservableObject {
 
     private static let allowedExtensions: Set<String> = ["png", "jpg", "jpeg", "pdf", "tiff", "tif"]
 
-    init(droppedURL: URL?) {
+    init(droppedURL: URL?, isFromClipboard: Bool = false) {
         if let droppedURL {
             switch Self.validateImageAssetURL(droppedURL) {
             case .success(let validated):
                 self.primaryURL = validated
                 let stem = validated.deletingPathExtension().lastPathComponent
-                self.caption = "Figure showing \(stem.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " "))."
+                self.customFileName = validated.lastPathComponent
+                self.caption = isFromClipboard
+                    ? "Pasted figure."
+                    : "Figure showing \(stem.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " "))."
                 self.label = Self.makeSafeLabel(from: stem)
             case .failure(let err):
                 self.primaryURL = nil
@@ -90,10 +94,23 @@ public struct FigureAssistantSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var uiState: FigureAssistantUIState
     @FocusState private var focusedField: FigureAssistantFocusField?
+    private let isFromClipboard: Bool
+    private let onDismissOverride: (() -> Void)?
 
-    public init(viewModel: DocumentViewModel) {
+    public init(
+        viewModel: DocumentViewModel,
+        isFromClipboard: Bool = false,
+        onDismissOverride: (() -> Void)? = nil
+    ) {
         self.viewModel = viewModel
-        self._uiState = StateObject(wrappedValue: FigureAssistantUIState(droppedURL: viewModel.pendingDroppedFigureURL))
+        self.isFromClipboard = isFromClipboard
+        self.onDismissOverride = onDismissOverride
+        self._uiState = StateObject(
+            wrappedValue: FigureAssistantUIState(
+                droppedURL: viewModel.pendingDroppedFigureURL,
+                isFromClipboard: isFromClipboard
+            )
+        )
     }
 
     private var labelValidationError: String? {
@@ -111,8 +128,19 @@ public struct FigureAssistantSheetView: View {
         uiState.primaryURL == nil || labelValidationError != nil
     }
 
+    private var effectivePrimaryFileName: String {
+        guard let url = uiState.primaryURL else { return "image.png" }
+        let trimmed = uiState.customFileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isFromClipboard, !trimmed.isEmpty {
+            let ext = url.pathExtension.isEmpty ? "png" : url.pathExtension
+            let withExt = trimmed.contains(".") ? trimmed : "\(trimmed).\(ext)"
+            return AcademicSanitizer.sanitizeFigureFileName(withExt)
+        }
+        return AcademicSanitizer.sanitizeFigureFileName(url.lastPathComponent)
+    }
+
     private var previewLaTeX: String {
-        let primaryName = uiState.primaryURL.map { "figures/\(AcademicSanitizer.sanitizeFigureFileName($0.lastPathComponent))" } ?? "figures/image.png"
+        let primaryName = "figures/\(effectivePrimaryFileName)"
         let secondaryName: String? = (uiState.isSubfigureMode && uiState.secondaryURL != nil)
             ? "figures/\(AcademicSanitizer.sanitizeFigureFileName(uiState.secondaryURL!.lastPathComponent))"
             : nil
@@ -208,14 +236,37 @@ public struct FigureAssistantSheetView: View {
                             )
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("PRIMARY FIGURE ASSET")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text(isFromClipboard ? "CLIPBOARD FIGURE ASSET" : "PRIMARY FIGURE ASSET")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                if isFromClipboard {
+                                    Text("From Clipboard")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.14))
+                                        .foregroundStyle(Color.accentColor)
+                                        .clipShape(Capsule())
+                                }
+                            }
 
                             if let url = uiState.primaryURL {
-                                Text(url.lastPathComponent)
-                                    .font(.callout.weight(.semibold))
-                                    .lineLimit(1)
+                                if isFromClipboard {
+                                    TextField("Figure file name (e.g. chart.png)", text: $uiState.customFileName)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(maxWidth: 260)
+                                        .onChange(of: uiState.customFileName) { _, newVal in
+                                            let stem = (newVal as NSString).deletingPathExtension
+                                            if !stem.isEmpty {
+                                                uiState.label = FigureAssistantUIState.makeSafeLabel(from: stem)
+                                            }
+                                        }
+                                } else {
+                                    Text(url.lastPathComponent)
+                                        .font(.callout.weight(.semibold))
+                                        .lineLimit(1)
+                                }
                                 Text(imageDimensionsText(for: url))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -225,19 +276,22 @@ public struct FigureAssistantSheetView: View {
                                     .foregroundStyle(.secondary)
                             }
 
-                            Button(uiState.primaryURL == nil ? "Choose Image..." : "Change Image...") {
-                                pickImage { url in
-                                    uiState.primaryURL = url
-                                    let stem = url.deletingPathExtension().lastPathComponent
-                                    if uiState.caption.isEmpty {
-                                        uiState.caption = "Figure showing \(stem.replacingOccurrences(of: "_", with: " "))."
+                            if !isFromClipboard {
+                                Button(uiState.primaryURL == nil ? "Choose Image..." : "Change Image...") {
+                                    pickImage { url in
+                                        uiState.primaryURL = url
+                                        uiState.customFileName = url.lastPathComponent
+                                        let stem = url.deletingPathExtension().lastPathComponent
+                                        if uiState.caption.isEmpty {
+                                            uiState.caption = "Figure showing \(stem.replacingOccurrences(of: "_", with: " "))."
+                                        }
+                                        uiState.label = FigureAssistantUIState.makeSafeLabel(from: stem)
                                     }
-                                    uiState.label = FigureAssistantUIState.makeSafeLabel(from: stem)
                                 }
+                                .controlSize(.small)
+                                .focused($focusedField, equals: .choosePrimaryButton)
+                                .accessibilityLabel("Choose primary figure image")
                             }
-                            .controlSize(.small)
-                            .focused($focusedField, equals: .choosePrimaryButton)
-                            .accessibilityLabel("Choose primary figure image")
                         }
                         Spacer()
                     }
@@ -369,7 +423,7 @@ public struct FigureAssistantSheetView: View {
 
                 Button("Insert Figure") {
                     guard let primaryURL = uiState.primaryURL, labelValidationError == nil else { return }
-                    let relativePrimary = "figures/\(AcademicSanitizer.sanitizeFigureFileName(primaryURL.lastPathComponent))"
+                    let relativePrimary = "figures/\(effectivePrimaryFileName)"
                     let relativeSecondary = (uiState.isSubfigureMode && uiState.secondaryURL != nil)
                         ? "figures/\(AcademicSanitizer.sanitizeFigureFileName(uiState.secondaryURL!.lastPathComponent))"
                         : nil
@@ -386,6 +440,7 @@ public struct FigureAssistantSheetView: View {
                     viewModel.insertFigureWithConfig(
                         sourceURL: primaryURL,
                         secondaryURL: uiState.isSubfigureMode ? uiState.secondaryURL : nil,
+                        preferredFileName: isFromClipboard ? effectivePrimaryFileName : nil,
                         config: config
                     )
                     closeSheet()
@@ -452,6 +507,10 @@ public struct FigureAssistantSheetView: View {
     private func closeSheet() {
         viewModel.pendingDroppedFigureURL = nil
         viewModel.showFigureAssistantSheet = false
-        dismiss()
+        if let onDismissOverride {
+            onDismissOverride()
+        } else {
+            dismiss()
+        }
     }
 }

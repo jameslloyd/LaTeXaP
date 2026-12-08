@@ -31,10 +31,14 @@ import {
   Type,
   Zap,
 } from "lucide-react";
-import { LaTeXEditor } from "./components/LaTeXEditor";
+import {
+  LaTeXEditor,
+  type ClipboardImagePaste,
+} from "./components/LaTeXEditor";
 import { PdfPreview } from "./components/PdfPreview";
 import {
   CitationPickerModal,
+  ClipboardFigurePopover,
   CustomCommitModal,
   GitHubSetupModal,
   PaperWizardModal,
@@ -53,6 +57,7 @@ import {
   computeDocumentStats,
   demystifyError,
   getContextSuggestions,
+  parseBibEntries,
 } from "./utils/academic";
 import {
   EDITOR_THEME_OPTIONS,
@@ -101,6 +106,9 @@ const EDITOR_THEME_STORAGE_KEY = "latexap.desktop.editorTheme";
 export default function App() {
   const [source, setSource] = useState<string>(STARTER_TEMPLATES[1].content);
   const [bibContent, setBibContent] = useState<string>("");
+  const [activeEditorTarget, setActiveEditorTarget] = useState<"tex" | "bib">(
+    "tex"
+  );
   const [currentFilePath, setCurrentFilePath] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState<boolean>(false);
 
@@ -132,6 +140,8 @@ export default function App() {
     "diagnostics"
   );
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [pastedClipboardImage, setPastedClipboardImage] =
+    useState<ClipboardImagePaste | null>(null);
 
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
   const [isCompiling, setIsCompiling] = useState<boolean>(false);
@@ -181,6 +191,7 @@ export default function App() {
   const lastBgFetchRef = useRef<number>(0);
 
   const outline = useMemo(() => parseDocumentOutline(source), [source]);
+  const bibEntries = useMemo(() => parseBibEntries(bibContent), [bibContent]);
   const stats = useMemo(() => computeDocumentStats(source), [source]);
   const suggestions = useMemo(
     () => getContextSuggestions(source, cursorLine),
@@ -534,8 +545,20 @@ export default function App() {
     });
     if (typeof selected === "string") {
       const content = await invoke<string>("read_text_file", { path: selected });
+      const dir = selected.replace(/[/\\][^/\\]+$/, "");
+      let loadedBib = "";
+      if (dir && dir !== selected) {
+        try {
+          loadedBib = await invoke<string>("read_text_file", {
+            path: `${dir}/references.bib`,
+          });
+        } catch {
+          loadedBib = "";
+        }
+      }
       setActiveProject(null);
       setSource(content);
+      setBibContent(loadedBib);
       setCurrentFilePath(selected);
       setIsDirty(false);
       setStatusMessage(`Opened ${selected}`);
@@ -559,11 +582,22 @@ export default function App() {
         targetPath = chosen;
       }
       await invoke("write_text_file", { path: targetPath, content: source });
+      const dir = targetPath.replace(/[/\\][^/\\]+$/, "");
+      if (dir && dir !== targetPath && bibContent.trim()) {
+        try {
+          await invoke("write_text_file", {
+            path: `${dir}/references.bib`,
+            content: `${bibContent.trim()}\n`,
+          });
+        } catch {
+          // ignore auxiliary bib write failure
+        }
+      }
       setCurrentFilePath(targetPath);
       setIsDirty(false);
       setStatusMessage(`Saved ${targetPath}`);
     },
-    [activeRepo, activeProject, currentFilePath, source, handleSaveAndCommitProject]
+    [activeRepo, activeProject, currentFilePath, source, bibContent, handleSaveAndCommitProject]
   );
 
   const handleExportPdf = useCallback(async () => {
@@ -688,6 +722,7 @@ export default function App() {
     : currentFilePath
       ? currentFilePath.split(/[\\/]/).pop()
       : "Untitled.tex";
+  const bibFileLabel = activeProject?.bibFile ?? "references.bib";
 
   return (
     <div className="app-shell">
@@ -696,7 +731,7 @@ export default function App() {
           <div className="brand-pill">
             <span className="brand-mark">TeX</span>
             <span className="brand-name">LaTeXaP</span>
-            <span className="brand-ver">v0.3.5</span>
+            <span className="brand-ver">v0.3.6</span>
           </div>
 
           <button
@@ -1259,10 +1294,44 @@ export default function App() {
           <div className="panes-row">
             <section className="editor-pane">
               <div className="pane-header">
-                <span className="pane-title">
-                  {fileLabel}
-                  {isDirty ? " • Modified" : ""}
-                </span>
+                <div className="toolbar-group" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`tb-btn ${activeEditorTarget === "tex" ? "tb-btn-primary" : ""}`}
+                    onClick={() => setActiveEditorTarget("tex")}
+                    title={`Edit ${fileLabel}`}
+                  >
+                    <FileCode2 size={13} />
+                    <span>{fileLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`tb-btn ${activeEditorTarget === "bib" ? "tb-btn-primary" : ""}`}
+                    onClick={() => setActiveEditorTarget("bib")}
+                    title={`Edit ${bibFileLabel}`}
+                  >
+                    <BookOpen size={13} />
+                    <span>
+                      {bibFileLabel} ({bibEntries.length})
+                    </span>
+                  </button>
+                  {activeEditorTarget === "bib" && (
+                    <button
+                      type="button"
+                      className="tb-btn"
+                      onClick={() => setActiveModal("citations")}
+                      title="Manage entries or add via structured form"
+                    >
+                      <Plus size={13} />
+                      <span>Manage Entries</span>
+                    </button>
+                  )}
+                  {isDirty && (
+                    <span className="pane-title" style={{ opacity: 0.75 }}>
+                      • Modified
+                    </span>
+                  )}
+                </div>
                 <div className="pane-actions">
                   <div className="theme-picker-wrap">
                     {EDITOR_THEME_OPTIONS.find((t) => t.id === editorTheme)
@@ -1303,17 +1372,22 @@ export default function App() {
               </div>
 
               <LaTeXEditor
-                value={source}
+                value={activeEditorTarget === "bib" ? bibContent : source}
                 onChange={(next) => {
-                  setSource(next);
+                  if (activeEditorTarget === "bib") {
+                    setBibContent(next);
+                  } else {
+                    setSource(next);
+                  }
                   setIsDirty(true);
                 }}
-                diagnostics={diagnostics}
+                diagnostics={activeEditorTarget === "bib" ? [] : diagnostics}
                 theme={editorTheme}
                 fontSize={editorFontSize}
                 jumpRequest={jumpRequest}
                 insertRequest={insertRequest}
                 onCursorLineChange={setCursorLine}
+                onPasteImage={(payload) => setPastedClipboardImage(payload)}
               />
             </section>
 
@@ -1495,7 +1569,11 @@ export default function App() {
             setBibContent(next);
             setIsDirty(true);
           }}
-          onInsertCitation={insertAtCaret}
+          onInsertCitation={(citeTex) => {
+            setActiveEditorTarget("tex");
+            insertAtCaret(citeTex);
+          }}
+          onOpenRawBibInEditor={() => setActiveEditorTarget("bib")}
           onClose={() => setActiveModal(null)}
         />
       )}
@@ -1505,6 +1583,19 @@ export default function App() {
           documentPath={currentFilePath}
           onInsertSnippet={insertAtCaret}
           onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {pastedClipboardImage && (
+        <ClipboardFigurePopover
+          image={pastedClipboardImage}
+          documentPath={currentFilePath}
+          onInsertSnippet={(snippet) => {
+            insertInPreamble("\\usepackage{graphicx}");
+            insertAtCaret(snippet);
+            setStatusMessage("Inserted clipboard figure at cursor.");
+          }}
+          onClose={() => setPastedClipboardImage(null)}
         />
       )}
 

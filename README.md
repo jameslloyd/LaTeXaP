@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.3.5</strong> (Build 10) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.3.6</strong> (Build 11) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 <p align="center">
@@ -71,7 +71,7 @@
 
 4. **Academic Paper Authoring Suite (`v0.2.0`) & Starter Templates**
    - **Academic Templates & Paper Setup Wizard (`⇧⌘N`)**: Ready-to-compile templates for **APA 7th Ed.**, **IEEE Conference**, **ACM Article**, **MLA Essay**, **STEM Lab Report**, **University Thesis**, and **Beamer Slides** (plus LaTeX3 `expl3`/`xparse`, Python scientific computing, and TikZ starters). Configure Title, Author, Institution, Course/Venue, Paper Size, Double-Spacing, and **Anonymized Blind Review** (`lineno`) via the Paper Setup Wizard.
-   - **Smart Citations & `.bib` Management (`⇧⌘K`)**: Search **CrossRef** by title/author/keyword or fetch by **DOI / arXiv / ISBN**, drag-and-drop `.bib` files, switch bibliography styles (`APA`, `IEEE`, `ACM`, `MLA`, `Chicago`, `Nature`), and insert `\cite`, `\parencite`, `\textcite`, `\autocite`, or `\footcite` with optional page locators.
+   - **Smart Citations & `.bib` Editing / Management (`⇧⌘K` & `v0.3.6`)**: Search **CrossRef** by title/author/keyword or fetch by **DOI / arXiv / ISBN**, toggle the main code editor directly between your `.tex` manuscript and `references.bib`, create/edit/duplicate/delete BibTeX entries with a structured form (`BibEntryEditorSheetView`) and automatic collision-safe citation key generation, drag-and-drop `.bib` files, switch bibliography styles (`APA`, `IEEE`, `ACM`, `MLA`, `Chicago`, `Nature`), and insert `\cite`, `\parencite`, `\textcite`, `\autocite`, or `\footcite` with optional page locators.
    - **Plain-English Error Demystifier & Pre-Flight Checklist**: Translates common TeX errors into student-friendly cards with **1-Click Auto-Fix** actions, and checks unresolved `\cite`/`\ref` keys, uncited `.bib` entries, missing/absolute figure paths, and typography hygiene before submission.
    - **Visual Spreadsheet Table, `pgfplots` Chart & Relative Figure Assistant**: Build `booktabs` tables in a 2D editable grid or CSV mode, generate `pgfplots` line/bar/scatter charts from CSV data, and import/drop images into relative `figures/` folders with single or side-by-side (`subcaption`) layouts.
    - **Rubric Word/Page Budgets, Prose Spellcheck (`⌥⌘;`) & Submission `.zip` Export (`⌥⇧⌘E`)**: Track prose-only, abstract, and page budgets from the status bar (with optional **Student Mode**), toggle LaTeX-aware prose spellcheck, and bundle `.tex`, `.bib`, `figures/`, and fonts into a clean `.zip` archive.

@@ -62,6 +62,16 @@ public struct CitationPickerPopoverView: View {
                 .accessibilityLabel("Bibliography style")
 
                 Button {
+                    dismissPopover()
+                    viewModel.openNewBibEntrySheet()
+                } label: {
+                    Label("New", systemImage: "plus")
+                        .font(.caption)
+                }
+                .controlSize(.small)
+                .accessibilityLabel("Add new bibliography entry")
+
+                Button {
                     viewModel.importBibFileViaPanel()
                 } label: {
                     Label(".bib", systemImage: "doc.badge.plus")
@@ -273,11 +283,34 @@ public struct CitationPickerPopoverView: View {
 
                                 Spacer()
 
-                                Button("Insert") {
-                                    insertAndDismiss(entry)
+                                HStack(spacing: 4) {
+                                    if entry.entryType != "bibitem" {
+                                        Button {
+                                            dismissPopover()
+                                            viewModel.openEditBibEntrySheet(entry)
+                                        } label: {
+                                            Image(systemName: "pencil")
+                                        }
+                                        .controlSize(.small)
+                                        .help("Edit BibTeX entry '\(entry.key)'")
+                                        .accessibilityLabel("Edit entry \(entry.key)")
+
+                                        Button(role: .destructive) {
+                                            _ = viewModel.deleteBibEntry(key: entry.key)
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                        .controlSize(.small)
+                                        .help("Delete BibTeX entry '\(entry.key)'")
+                                        .accessibilityLabel("Delete entry \(entry.key)")
+                                    }
+
+                                    Button("Insert") {
+                                        insertAndDismiss(entry)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
                             }
                             .padding(8)
                             .background(isSelected ? Color.accentColor.opacity(0.14) : Color(NSColor.controlBackgroundColor))

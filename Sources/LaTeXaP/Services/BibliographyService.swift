@@ -466,6 +466,138 @@ public enum BibliographyService {
         return "\(base)\(suffix)"
     }
 
+    public static let supportedEntryTypes: [String] = [
+        "article",
+        "inproceedings",
+        "book",
+        "incollection",
+        "techreport",
+        "phdthesis",
+        "mastersthesis",
+        "misc"
+    ]
+
+    /// Generates a fresh `BibEntry` from structured form fields with clean BibTeX formatting.
+    public static func buildEntry(
+        key rawKey: String,
+        entryType rawType: String,
+        title rawTitle: String,
+        author rawAuthor: String,
+        year rawYear: String,
+        venue rawVenue: String = "",
+        doi rawDOI: String = ""
+    ) -> BibEntry {
+        let safeKey = AcademicSanitizer.sanitizeIdentifier(rawKey, fallback: "ref")
+        let safeType = AcademicSanitizer.sanitizeIdentifier(rawType.lowercased(), fallback: "article")
+            .replacingOccurrences(of: ".", with: "")
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+        let finalType = supportedEntryTypes.contains(safeType) ? safeType : "article"
+        let cleanTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAuthor = rawAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanYear = rawYear.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanVenue = rawVenue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDOI = rawDOI.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let base = BibEntry(
+            key: safeKey,
+            entryType: finalType,
+            title: cleanTitle.isEmpty ? "Untitled" : cleanTitle,
+            author: cleanAuthor.isEmpty ? "Unknown Author" : cleanAuthor,
+            year: cleanYear,
+            venue: cleanVenue,
+            doi: cleanDOI,
+            rawBibTeX: ""
+        )
+        let formattedRaw = formatBibTeX(entry: base)
+        return BibEntry(
+            key: safeKey,
+            entryType: finalType,
+            title: base.title,
+            author: base.author,
+            year: base.year,
+            venue: base.venue,
+            doi: base.doi,
+            rawBibTeX: formattedRaw
+        )
+    }
+
+    /// Inserts or updates a BibTeX entry in `existingContent`. If `originalKey` is provided, replaces that entry in-place.
+    public static func upsertEntry(
+        _ entry: BibEntry,
+        originalKey: String? = nil,
+        in existingContent: String
+    ) -> (updatedContent: String, finalKey: String) {
+        var entries = (try? parseBibContent(existingContent, strict: false)) ?? []
+        let targetOriginalKey = originalKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let otherKeys = Set(entries.map(\.key).filter { $0 != targetOriginalKey })
+        let desiredKey = AcademicSanitizer.sanitizeIdentifier(entry.key, fallback: "ref")
+        let finalKey = otherKeys.contains(desiredKey)
+            ? uniqueCitationKey(base: desiredKey, existingKeys: otherKeys)
+            : desiredKey
+
+        let rebuiltEntry = buildEntry(
+            key: finalKey,
+            entryType: entry.entryType,
+            title: entry.title,
+            author: entry.author,
+            year: entry.year,
+            venue: entry.venue,
+            doi: entry.doi
+        )
+
+        if let targetKey = targetOriginalKey,
+           let idx = entries.firstIndex(where: { $0.key == targetKey }) {
+            entries[idx] = rebuiltEntry
+        } else if let idx = entries.firstIndex(where: { $0.key == finalKey }) {
+            entries[idx] = rebuiltEntry
+        } else {
+            entries.append(rebuiltEntry)
+        }
+
+        let joined = entries.map { formatBibTeX(entry: $0) }.joined(separator: "\n\n")
+        return (updatedContent: joined.isEmpty ? "" : joined + "\n", finalKey: finalKey)
+    }
+
+    /// Deletes a BibTeX entry with `key` from `existingContent`.
+    public static func deleteEntry(
+        key: String,
+        from existingContent: String
+    ) -> (updatedContent: String, removed: Bool) {
+        var entries = (try? parseBibContent(existingContent, strict: false)) ?? []
+        let beforeCount = entries.count
+        entries.removeAll { $0.key == key }
+        let removed = entries.count < beforeCount
+        let joined = entries.map { formatBibTeX(entry: $0) }.joined(separator: "\n\n")
+        return (updatedContent: joined.isEmpty ? "" : joined + "\n", removed: removed)
+    }
+
+    /// Duplicates an existing entry with `key` in `existingContent`, assigning a collision-free citation key.
+    public static func duplicateEntry(
+        key: String,
+        in existingContent: String
+    ) -> (updatedContent: String, duplicatedEntry: BibEntry?) {
+        var entries = (try? parseBibContent(existingContent, strict: false)) ?? []
+        guard let sourceIdx = entries.firstIndex(where: { $0.key == key }) else {
+            return (existingContent, nil)
+        }
+        let source = entries[sourceIdx]
+        let existingKeys = Set(entries.map(\.key))
+        let newKey = uniqueCitationKey(base: source.key, existingKeys: existingKeys)
+        let copy = buildEntry(
+            key: newKey,
+            entryType: source.entryType,
+            title: source.title,
+            author: source.author,
+            year: source.year,
+            venue: source.venue,
+            doi: source.doi
+        )
+        entries.insert(copy, at: sourceIdx + 1)
+        let joined = entries.map { formatBibTeX(entry: $0) }.joined(separator: "\n\n")
+        return (updatedContent: joined.isEmpty ? "" : joined + "\n", duplicatedEntry: copy)
+    }
+
     /// Merges new entries into a `.bib` file string with deduplication and key-collision safety.
     public static func mergeEntries(
         _ newEntries: [BibEntry],

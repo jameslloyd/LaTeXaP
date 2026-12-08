@@ -136,6 +136,9 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var selectedCitationStyle: CitationCommandStyle = .cite
     @Published public var selectedBibliographyStyle: BibliographyStylePreset = .apa
     @Published public var showCitationPickerPopover: Bool = false
+    @Published public var activeEditorTarget: EditorBufferTarget = .tex
+    @Published public var showBibEntryEditorSheet: Bool = false
+    @Published public var editingBibEntry: BibEntry? = nil
 
     // MARK: - Academic Templates & Paper Wizard State (v0.2.0)
     @Published public var showPaperWizardSheet: Bool = false
@@ -1261,6 +1264,57 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
+    public func openNewBibEntrySheet() {
+        editingBibEntry = nil
+        showBibEntryEditorSheet = true
+    }
+
+    public func openEditBibEntrySheet(_ entry: BibEntry) {
+        editingBibEntry = entry
+        showBibEntryEditorSheet = true
+    }
+
+    @discardableResult
+    public func saveBibEntry(_ entry: BibEntry, originalKey: String? = nil) -> String {
+        let outcome = BibliographyService.upsertEntry(
+            entry,
+            originalKey: originalKey,
+            in: managedBibContent
+        )
+        managedBibContent = outcome.updatedContent
+        persistManagedBibIfPossible()
+        return outcome.finalKey
+    }
+
+    @discardableResult
+    public func deleteBibEntry(key: String) -> Bool {
+        let outcome = BibliographyService.deleteEntry(key: key, from: managedBibContent)
+        guard outcome.removed else { return false }
+        managedBibContent = outcome.updatedContent
+        persistManagedBibIfPossible()
+        return true
+    }
+
+    @discardableResult
+    public func duplicateBibEntry(key: String) -> BibEntry? {
+        let outcome = BibliographyService.duplicateEntry(key: key, in: managedBibContent)
+        guard let copy = outcome.duplicatedEntry else { return nil }
+        managedBibContent = outcome.updatedContent
+        persistManagedBibIfPossible()
+        return copy
+    }
+
+    private func persistManagedBibIfPossible() {
+        if let docDir = currentFileURL?.deletingLastPathComponent(),
+           !Self.isSymbolicLinkPath(docDir) {
+            let bibFileName = activeProject?.bibFile ?? "references.bib"
+            let bibURL = docDir.appendingPathComponent(bibFileName)
+            if !Self.isSymbolicLinkPath(bibURL) {
+                try? managedBibContent.write(to: bibURL, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
     public func insertFormattedCitation(_ entry: BibEntry, style: CitationCommandStyle, pageLocator: String?) {
         selectedCitationStyle = style
         // Ensure entry exists in bibliography library if not already present inline or in managed .bib
@@ -1449,8 +1503,13 @@ public final class DocumentViewModel: ObservableObject {
         pendingEditorInsertion = EditorInsertionRequest(text: text, cursorBacktrackOffset: backtrackOffset)
     }
 
-    public func insertFigureWithConfig(sourceURL: URL, secondaryURL: URL?, config: FigureInsertConfig) {
-        guard let primaryRel = copyImageAssetToProjectFigures(from: sourceURL) else {
+    public func insertFigureWithConfig(
+        sourceURL: URL,
+        secondaryURL: URL?,
+        preferredFileName: String? = nil,
+        config: FigureInsertConfig
+    ) {
+        guard let primaryRel = copyImageAssetToProjectFigures(from: sourceURL, preferredFileName: preferredFileName) else {
             return
         }
         var updatedConfig = config
@@ -1471,6 +1530,28 @@ public final class DocumentViewModel: ObservableObject {
 
         let snippet = AcademicToolsGenerator.generateFigureSnippet(from: updatedConfig)
         insertTextAtCaret(snippet)
+    }
+
+    public func stageClipboardImageData(_ pngData: Data) -> URL? {
+        guard !pngData.isEmpty, Int64(pngData.count) <= SubmissionExportService.maxAssetBytes else {
+            return nil
+        }
+        guard !Self.isSymbolicLinkPath(tempFiguresDirectory) else { return nil }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: tempFiguresDirectory, withIntermediateDirectories: true)
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let fileName = "pasted-figure-\(formatter.string(from: Date())).png"
+        let destURL = tempFiguresDirectory.appendingPathComponent(fileName).standardizedFileURL
+        guard !Self.isSymbolicLinkPath(destURL) else { return nil }
+        do {
+            try pngData.write(to: destURL, options: .atomic)
+            return Self.validatedDroppedImageURL(destURL)
+        } catch {
+            return nil
+        }
     }
 
     public func insertSpreadsheetTable() {
@@ -1571,10 +1652,17 @@ public final class DocumentViewModel: ObservableObject {
         return figuresDir
     }
 
-    func copyImageAssetToProjectFigures(from sourceURL: URL) -> String? {
+    func copyImageAssetToProjectFigures(from sourceURL: URL, preferredFileName: String? = nil) -> String? {
         guard let resolved = Self.validatedDroppedImageURL(sourceURL) else { return nil }
 
-        let safeLeaf = AcademicSanitizer.sanitizeFigureFileName(resolved.lastPathComponent)
+        let rawFileName: String
+        if let preferred = preferredFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !preferred.isEmpty {
+            let ext = resolved.pathExtension.isEmpty ? "png" : resolved.pathExtension
+            rawFileName = preferred.contains(".") ? preferred : "\(preferred).\(ext)"
+        } else {
+            rawFileName = resolved.lastPathComponent
+        }
+        let safeLeaf = AcademicSanitizer.sanitizeFigureFileName(rawFileName)
         let targetDir: URL
         if let docDir = currentFileURL?.deletingLastPathComponent() {
             guard let safeDocFigs = Self.validatedContainedFiguresDirectory(in: docDir) else {

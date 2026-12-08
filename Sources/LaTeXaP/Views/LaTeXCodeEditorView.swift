@@ -522,8 +522,14 @@ private final class SpellingMenuPayload: NSObject {
     }
 }
 
+public enum ClipboardImagePayload {
+    case fileURL(URL)
+    case pngData(Data)
+}
+
 public final class LaTeXEditorTextView: NSTextView {
     public var onDropImageFile: ((URL) -> Void)?
+    public var onPasteImage: ((ClipboardImagePayload, NSRect, NSView) -> Void)?
     public var onDropFontFiles: (([URL]) -> Void)?
     public var onDropBibFile: ((URL) -> Void)?
     public var activeSpellingIssues: [SpellingIssue] = []
@@ -565,6 +571,65 @@ public final class LaTeXEditorTextView: NSTextView {
                 needsDisplay = true
             }
         }
+    }
+
+    public override func paste(_ sender: Any?) {
+        if let onPasteImage, let payload = Self.extractClipboardImagePayload(from: NSPasteboard.general) {
+            let cursorRect = cursorAnchorRectInView()
+            onPasteImage(payload, cursorRect, self)
+            return
+        }
+        super.paste(sender)
+    }
+
+    private func cursorAnchorRectInView() -> NSRect {
+        let sel = selectedRange()
+        let screenRect = firstRect(forCharacterRange: sel, actualRange: nil)
+        if let win = window, screenRect != .zero {
+            let windowRect = win.convertFromScreen(screenRect)
+            let localRect = convert(windowRect, from: nil)
+            if bounds.intersects(localRect) || localRect.width >= 0 {
+                return NSRect(
+                    x: localRect.origin.x,
+                    y: localRect.origin.y,
+                    width: max(localRect.width, 2),
+                    height: max(localRect.height, 16)
+                )
+            }
+        }
+        return NSRect(x: bounds.midX, y: bounds.midY, width: 2, height: 16)
+    }
+
+    static func extractClipboardImagePayload(from pasteboard: NSPasteboard) -> ClipboardImagePayload? {
+        let allowedExts: Set<String> = ["png", "jpg", "jpeg", "pdf", "tiff", "tif"]
+        let readOptions: [NSPasteboard.ReadingOptionKey: Any] = [
+            .urlReadingFileURLsOnly: true
+        ]
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: readOptions) as? [URL],
+           let firstImage = urls.first(where: { $0.isFileURL && allowedExts.contains($0.pathExtension.lowercased()) }) {
+            return .fileURL(firstImage)
+        }
+
+        // If the pasteboard contains plain text (normal copy/paste of code or prose), let NSTextView paste text.
+        if let plain = pasteboard.string(forType: .string), !plain.isEmpty {
+            return nil
+        }
+
+        if let pngData = pasteboard.data(forType: .png), !pngData.isEmpty {
+            return .pngData(pngData)
+        }
+        if let tiffData = pasteboard.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiffData),
+           let pngData = rep.representation(using: .png, properties: [:]) {
+            return .pngData(pngData)
+        }
+        if let image = NSImage(pasteboard: pasteboard),
+           let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let pngData = rep.representation(using: .png, properties: [:]) {
+            return .pngData(pngData)
+        }
+        return nil
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -742,6 +807,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     public var editorTheme: EditorTheme
     public var lightBackground: Bool
     public var onDropImageFile: ((URL) -> Void)?
+    public var onPasteImage: ((ClipboardImagePayload, NSRect, NSView) -> Void)?
     public var onDropFontFiles: (([URL]) -> Void)?
     public var onDropBibFile: ((URL) -> Void)?
     public var onApplySpellingFix: ((SpellingIssue, String) -> Void)?
@@ -762,6 +828,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         editorTheme: EditorTheme? = nil,
         lightBackground: Bool = true,
         onDropImageFile: ((URL) -> Void)? = nil,
+        onPasteImage: ((ClipboardImagePayload, NSRect, NSView) -> Void)? = nil,
         onDropFontFiles: (([URL]) -> Void)? = nil,
         onDropBibFile: ((URL) -> Void)? = nil,
         onApplySpellingFix: ((SpellingIssue, String) -> Void)? = nil,
@@ -782,6 +849,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         self.editorTheme = resolvedTheme
         self.lightBackground = resolvedTheme.isLight
         self.onDropImageFile = onDropImageFile
+        self.onPasteImage = onPasteImage
         self.onDropFontFiles = onDropFontFiles
         self.onDropBibFile = onDropBibFile
         self.onApplySpellingFix = onApplySpellingFix
@@ -842,6 +910,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.textContainerInset = NSSize(width: 8, height: 10)
         textView.delegate = context.coordinator
         textView.onDropImageFile = onDropImageFile
+        textView.onPasteImage = onPasteImage
         textView.onDropFontFiles = onDropFontFiles
         textView.onDropBibFile = onDropBibFile
         textView.onApplySpellingFix = onApplySpellingFix
@@ -893,6 +962,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         else { return }
 
         textView.onDropImageFile = onDropImageFile
+        textView.onPasteImage = onPasteImage
         textView.onDropFontFiles = onDropFontFiles
         textView.onDropBibFile = onDropBibFile
         textView.onApplySpellingFix = onApplySpellingFix

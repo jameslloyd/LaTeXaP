@@ -2442,4 +2442,71 @@ struct LaTeXaPTests {
         vmReloaded.useLightEditorBackground = false
         #expect(vmReloaded.editorTheme == .studioDark)
     }
+
+    @Test @MainActor func bibliographyEntryCRUDAndEditorBufferTarget() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPBibCRUDTests-\(UUID().uuidString)", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPBibCRUDTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+
+        #expect(vm.activeEditorTarget == .tex)
+        vm.activeEditorTarget = .bib
+        #expect(vm.activeEditorTarget == .bib)
+
+        // 1. Add a new BibTeX entry via structured CRUD
+        let entry1 = BibliographyService.buildEntry(
+            key: "knuth1984texbook",
+            entryType: "book",
+            title: "The TeXbook",
+            author: "Donald E. Knuth",
+            year: "1984",
+            venue: "Addison-Wesley",
+            doi: "10.5555/texbook"
+        )
+        let savedKey1 = vm.saveBibEntry(entry1)
+        #expect(savedKey1 == "knuth1984texbook")
+        #expect(vm.bibEntries.count == 1)
+        #expect(vm.bibEntries.first?.title == "The TeXbook")
+        #expect(vm.managedBibContent.contains("@book{knuth1984texbook,"))
+
+        // 2. Duplicate the entry -> generates unique key knuth1984texbook2
+        let duplicated = vm.duplicateBibEntry(key: "knuth1984texbook")
+        #expect(duplicated?.key == "knuth1984texbook2")
+        #expect(vm.bibEntries.count == 2)
+
+        // 3. Edit the original entry (including renaming its key and changing fields)
+        let editedEntry = BibliographyService.buildEntry(
+            key: "knuth1986tex",
+            entryType: "article",
+            title: "TeX: The Program",
+            author: "Donald E. Knuth",
+            year: "1986",
+            venue: "Computers & Typesetting",
+            doi: ""
+        )
+        let updatedKey = vm.saveBibEntry(editedEntry, originalKey: "knuth1984texbook")
+        #expect(updatedKey == "knuth1986tex")
+        #expect(vm.bibEntries.count == 2)
+        #expect(vm.bibEntries.contains(where: { $0.key == "knuth1986tex" && $0.title == "TeX: The Program" }))
+        #expect(!vm.bibEntries.contains(where: { $0.key == "knuth1984texbook" }))
+
+        // 4. Delete the duplicated entry
+        let deleted = vm.deleteBibEntry(key: "knuth1984texbook2")
+        #expect(deleted == true)
+        #expect(vm.bibEntries.count == 1)
+        #expect(vm.bibEntries.first?.key == "knuth1986tex")
+    }
 }

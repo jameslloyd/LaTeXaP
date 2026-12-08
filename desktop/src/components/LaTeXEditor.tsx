@@ -23,6 +23,13 @@ import { searchKeymap } from "@codemirror/search";
 import { tags } from "@lezer/highlight";
 import type { EditorThemeId, LaTeXDiagnostic } from "../types";
 
+export interface ClipboardImagePaste {
+  dataUrl: string;
+  base64: string;
+  fileName: string;
+  anchor: { x: number; y: number };
+}
+
 interface LaTeXEditorProps {
   value: string;
   onChange: (next: string) => void;
@@ -32,6 +39,7 @@ interface LaTeXEditorProps {
   jumpRequest: { line: number; seq: number } | null;
   insertRequest?: { text: string; seq: number } | null;
   onCursorLineChange: (line: number) => void;
+  onPasteImage?: (payload: ClipboardImagePaste) => void;
 }
 
 const latex3Language = StreamLanguage.define({
@@ -353,14 +361,17 @@ export function LaTeXEditor({
   jumpRequest,
   insertRequest,
   onCursorLineChange,
+  onPasteImage,
 }: LaTeXEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const themeCompartment = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onCursorRef = useRef(onCursorLineChange);
+  const onPasteImageRef = useRef(onPasteImage);
   onChangeRef.current = onChange;
   onCursorRef.current = onCursorLineChange;
+  onPasteImageRef.current = onPasteImage;
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -376,6 +387,42 @@ export function LaTeXEditor({
         autocompletion({ override: [latexCompletions] }),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         EditorView.lineWrapping,
+        EditorView.domEventHandlers({
+          paste(event, view) {
+            const items = event.clipboardData?.items;
+            if (!items || !onPasteImageRef.current) return false;
+            const imageItem = Array.from(items).find((item) =>
+              item.type.startsWith("image/")
+            );
+            if (!imageItem) return false;
+            const file = imageItem.getAsFile();
+            if (!file) return false;
+
+            event.preventDefault();
+            const headPos = view.state.selection.main.head;
+            const coords = view.coordsAtPos(headPos);
+            const anchor = coords
+              ? { x: coords.left, y: coords.bottom }
+              : { x: 260, y: 180 };
+
+            const now = new Date();
+            const pad = (n: number) => String(n).padStart(2, "0");
+            const ext = imageItem.type.includes("jpeg") ? "jpg" : "png";
+            const fileName = `pasted-figure-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.${ext}`;
+
+            const reader = new FileReader();
+            reader.onload = () => {
+              const dataUrl = String(reader.result ?? "");
+              const comma = dataUrl.indexOf(",");
+              const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : "";
+              if (base64) {
+                onPasteImageRef.current?.({ dataUrl, base64, fileName, anchor });
+              }
+            };
+            reader.readAsDataURL(file);
+            return true;
+          },
+        }),
         themeCompartment.current.of(makeEditorTheme(theme, fontSize)),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {

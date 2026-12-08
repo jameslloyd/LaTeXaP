@@ -33,20 +33,87 @@ export function parseBibEntries(bibText: string): BibEntry[] {
 }
 
 export function formatBibEntry(entry: BibEntry): string {
+  const venueField = entry.entryType === "inproceedings" ? "booktitle" : "journal";
   const lines = [
-    `@${entry.entryType}{${entry.key},`,
+    `@${entry.entryType || "article"}{${entry.key},`,
     `  author = {${entry.author}},`,
     `  title = {${entry.title}},`,
     `  year = {${entry.year}},`,
   ];
   if (entry.venue) {
-    lines.push(`  journal = {${entry.venue}},`);
+    lines.push(`  ${venueField} = {${entry.venue}},`);
   }
   if (entry.doi) {
     lines.push(`  doi = {${entry.doi}},`);
   }
   lines.push(`}`);
   return lines.join("\n");
+}
+
+export function uniqueBibKey(base: string, existingKeys: Set<string>): string {
+  const cleanBase = base.replace(/[^a-zA-Z0-9_:-]/g, "") || "ref";
+  if (!existingKeys.has(cleanBase)) return cleanBase;
+  let suffix = 2;
+  while (existingKeys.has(`${cleanBase}${suffix}`)) {
+    suffix += 1;
+  }
+  return `${cleanBase}${suffix}`;
+}
+
+export function upsertBibEntry(
+  bibText: string,
+  entry: BibEntry,
+  originalKey?: string
+): { updatedBib: string; finalKey: string } {
+  const entries = parseBibEntries(bibText);
+  const otherKeys = new Set(
+    entries.map((e) => e.key).filter((k) => k !== originalKey)
+  );
+  const desiredKey = entry.key.replace(/[^a-zA-Z0-9_:-]/g, "") || "ref";
+  const finalKey = otherKeys.has(desiredKey)
+    ? uniqueBibKey(desiredKey, otherKeys)
+    : desiredKey;
+  const updatedEntry: BibEntry = { ...entry, key: finalKey };
+
+  if (originalKey) {
+    const idx = entries.findIndex((e) => e.key === originalKey);
+    if (idx !== -1) {
+      entries[idx] = updatedEntry;
+    } else {
+      entries.push(updatedEntry);
+    }
+  } else {
+    const idx = entries.findIndex((e) => e.key === finalKey);
+    if (idx !== -1) {
+      entries[idx] = updatedEntry;
+    } else {
+      entries.push(updatedEntry);
+    }
+  }
+
+  const joined = entries.map((e) => formatBibEntry(e)).join("\n\n");
+  return { updatedBib: joined ? `${joined}\n` : "", finalKey };
+}
+
+export function deleteBibEntry(bibText: string, key: string): string {
+  const entries = parseBibEntries(bibText).filter((e) => e.key !== key);
+  const joined = entries.map((e) => formatBibEntry(e)).join("\n\n");
+  return joined ? `${joined}\n` : "";
+}
+
+export function duplicateBibEntry(
+  bibText: string,
+  key: string
+): { updatedBib: string; duplicated: BibEntry | null } {
+  const entries = parseBibEntries(bibText);
+  const idx = entries.findIndex((e) => e.key === key);
+  if (idx === -1) return { updatedBib: bibText, duplicated: null };
+  const existingKeys = new Set(entries.map((e) => e.key));
+  const nextKey = uniqueBibKey(entries[idx].key, existingKeys);
+  const copy: BibEntry = { ...entries[idx], key: nextKey };
+  entries.splice(idx + 1, 0, copy);
+  const joined = entries.map((e) => formatBibEntry(e)).join("\n\n");
+  return { updatedBib: joined ? `${joined}\n` : "", duplicated: copy };
 }
 
 export function parseCrossRefResponse(payload: unknown): BibEntry[] {

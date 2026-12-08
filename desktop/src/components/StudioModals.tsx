@@ -6,14 +6,18 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  Copy,
+  Edit3,
   GitBranch,
   History,
   ImagePlus,
   Info,
   PackageCheck,
+  Plus,
   Search,
   Sparkles,
   Table2,
+  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -21,13 +25,16 @@ import {
   type PaperWizardConfig,
 } from "../templates";
 import {
-  formatBibEntry,
+  deleteBibEntry,
+  duplicateBibEntry,
   formatCitation,
   generateBooktabsTable,
   generatePGFPlotsChart,
   parseBibEntries,
   parseCrossRefResponse,
   runPreflightChecklist,
+  uniqueBibKey,
+  upsertBibEntry,
 } from "../utils/academic";
 import type {
   BibEntry,
@@ -255,11 +262,13 @@ export function CitationPickerModal({
   bibContent,
   onUpdateBib,
   onInsertCitation,
+  onOpenRawBibInEditor,
   onClose,
 }: {
   bibContent: string;
   onUpdateBib: (nextBib: string) => void;
   onInsertCitation: (tex: string) => void;
+  onOpenRawBibInEditor?: () => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -270,6 +279,20 @@ export function CitationPickerModal({
     "cite" | "parencite" | "textcite" | "autocite" | "footcite"
   >("cite");
   const [locator, setLocator] = useState("");
+
+  // Structured Entry Editor State
+  const [showEntryForm, setShowEntryForm] = useState(false);
+  const [editingOriginalKey, setEditingOriginalKey] = useState<string | null>(
+    null
+  );
+  const [formType, setFormType] = useState("article");
+  const [formKey, setFormKey] = useState("");
+  const [formTitle, setFormTitle] = useState("");
+  const [formAuthor, setFormAuthor] = useState("");
+  const [formYear, setFormYear] = useState(String(new Date().getFullYear()));
+  const [formVenue, setFormVenue] = useState("");
+  const [formDoi, setFormDoi] = useState("");
+
   const existingEntries = parseBibEntries(bibContent);
 
   async function runSearch() {
@@ -287,12 +310,78 @@ export function CitationPickerModal({
   }
 
   function addEntryToBib(entry: BibEntry) {
-    if (existingEntries.some((e) => e.key === entry.key)) return;
-    const formatted = formatBibEntry(entry);
-    const next = bibContent.trim()
-      ? `${bibContent.trim()}\n\n${formatted}\n`
-      : `${formatted}\n`;
-    onUpdateBib(next);
+    const { updatedBib } = upsertBibEntry(bibContent, entry);
+    onUpdateBib(updatedBib);
+  }
+
+  function openNewEntryForm() {
+    setEditingOriginalKey(null);
+    setFormType("article");
+    setFormKey("");
+    setFormTitle("");
+    setFormAuthor("");
+    setFormYear(String(new Date().getFullYear()));
+    setFormVenue("");
+    setFormDoi("");
+    setShowEntryForm(true);
+  }
+
+  function openEditEntryForm(entry: BibEntry) {
+    setEditingOriginalKey(entry.key);
+    setFormType(entry.entryType || "article");
+    setFormKey(entry.key);
+    setFormTitle(entry.title);
+    setFormAuthor(entry.author);
+    setFormYear(entry.year);
+    setFormVenue(entry.venue ?? "");
+    setFormDoi(entry.doi ?? "");
+    setShowEntryForm(true);
+  }
+
+  function generateAutoKey(): string {
+    const family =
+      formAuthor
+        .split(/\s+and\s+/i)[0]
+        ?.trim()
+        .split(/\s+/)
+        .pop()
+        ?.toLowerCase()
+        .replace(/[^a-z0-9]/g, "") || "ref";
+    const yr = formYear.trim().replace(/[^0-9]/g, "") || "2026";
+    const word =
+      formTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, "")
+        .split(/\s+/)
+        .find((w) => w.length >= 4) || "paper";
+    const otherKeys = new Set(
+      existingEntries
+        .map((e) => e.key)
+        .filter((k) => k !== editingOriginalKey)
+    );
+    return uniqueBibKey(`${family}${yr}${word}`, otherKeys);
+  }
+
+  function handleSaveEntryForm() {
+    if (!formTitle.trim()) return;
+    const keyToUse = formKey.trim() || generateAutoKey();
+    const entry: BibEntry = {
+      key: keyToUse,
+      entryType: formType,
+      title: formTitle.trim(),
+      author: formAuthor.trim() || "Unknown Author",
+      year: formYear.trim() || "n.d.",
+      venue: formVenue.trim() || undefined,
+      doi: formDoi.trim() || undefined,
+    };
+    const { updatedBib } = upsertBibEntry(
+      bibContent,
+      entry,
+      editingOriginalKey ?? undefined
+    );
+    onUpdateBib(updatedBib);
+    setShowEntryForm(false);
+    setEditingOriginalKey(null);
   }
 
   return (
@@ -398,7 +487,151 @@ export function CitationPickerModal({
         )}
 
         <div className="section-block">
-          <h4>Managed references.bib ({existingEntries.length} entries)</h4>
+          <div className="sidebar-subhead">
+            <h4>Managed references.bib ({existingEntries.length} entries)</h4>
+            <div className="card-actions">
+              <button
+                type="button"
+                className="tb-btn tb-btn-primary"
+                onClick={openNewEntryForm}
+              >
+                <Plus size={13} />
+                <span>New Entry</span>
+              </button>
+              {onOpenRawBibInEditor && (
+                <button
+                  type="button"
+                  className="tb-btn"
+                  onClick={() => {
+                    onOpenRawBibInEditor();
+                    onClose();
+                  }}
+                >
+                  Open .bib in Main Editor
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showEntryForm && (
+            <div className="item-card" style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+              <div className="sidebar-subhead">
+                <strong>
+                  {editingOriginalKey
+                    ? `Edit Entry (${editingOriginalKey})`
+                    : "New Bibliography Entry"}
+                </strong>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setShowEntryForm(false)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="form-row-2">
+                <label>
+                  <span>Entry Type</span>
+                  <select
+                    value={formType}
+                    onChange={(e) => setFormType(e.target.value)}
+                  >
+                    <option value="article">@article</option>
+                    <option value="inproceedings">@inproceedings</option>
+                    <option value="book">@book</option>
+                    <option value="incollection">@incollection</option>
+                    <option value="techreport">@techreport</option>
+                    <option value="phdthesis">@phdthesis</option>
+                    <option value="mastersthesis">@mastersthesis</option>
+                    <option value="misc">@misc</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Citation Key</span>
+                  <div className="search-row">
+                    <input
+                      type="text"
+                      placeholder="e.g. smith2026paper"
+                      value={formKey}
+                      onChange={(e) => setFormKey(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="tb-btn"
+                      onClick={() => setFormKey(generateAutoKey())}
+                    >
+                      Auto
+                    </button>
+                  </div>
+                </label>
+              </div>
+              <label>
+                <span>Title</span>
+                <input
+                  type="text"
+                  placeholder="Paper or book title"
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>Author(s)</span>
+                <input
+                  type="text"
+                  placeholder="Jane Doe and John Smith"
+                  value={formAuthor}
+                  onChange={(e) => setFormAuthor(e.target.value)}
+                />
+              </label>
+              <div className="form-row-2">
+                <label>
+                  <span>Journal / Venue / Publisher</span>
+                  <input
+                    type="text"
+                    placeholder="Journal or conference name"
+                    value={formVenue}
+                    onChange={(e) => setFormVenue(e.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Year</span>
+                  <input
+                    type="text"
+                    placeholder="2026"
+                    value={formYear}
+                    onChange={(e) => setFormYear(e.target.value)}
+                  />
+                </label>
+              </div>
+              <label>
+                <span>DOI (optional)</span>
+                <input
+                  type="text"
+                  placeholder="10.1145/..."
+                  value={formDoi}
+                  onChange={(e) => setFormDoi(e.target.value)}
+                />
+              </label>
+              <div className="card-actions" style={{ justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="tb-btn"
+                  onClick={() => setShowEntryForm(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="tb-btn tb-btn-primary"
+                  disabled={!formTitle.trim()}
+                  onClick={handleSaveEntryForm}
+                >
+                  {editingOriginalKey ? "Save Changes" : "Add Entry"}
+                </button>
+              </div>
+            </div>
+          )}
+
           {existingEntries.length > 0 && (
             <div className="card-list">
               {existingEntries.map((entry) => (
@@ -409,16 +642,50 @@ export function CitationPickerModal({
                       <code>{entry.key}</code> • {entry.author} ({entry.year})
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="tb-btn tb-btn-primary"
-                    onClick={() => {
-                      onInsertCitation(formatCitation(entry.key, citeCmd, locator));
-                      onClose();
-                    }}
-                  >
-                    Insert
-                  </button>
+                  <div className="card-actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={`Edit ${entry.key}`}
+                      onClick={() => openEditEntryForm(entry)}
+                    >
+                      <Edit3 size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={`Duplicate ${entry.key}`}
+                      onClick={() => {
+                        const { updatedBib } = duplicateBibEntry(
+                          bibContent,
+                          entry.key
+                        );
+                        onUpdateBib(updatedBib);
+                      }}
+                    >
+                      <Copy size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={`Delete ${entry.key}`}
+                      onClick={() => {
+                        onUpdateBib(deleteBibEntry(bibContent, entry.key));
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="tb-btn tb-btn-primary"
+                      onClick={() => {
+                        onInsertCitation(formatCitation(entry.key, citeCmd, locator));
+                        onClose();
+                      }}
+                    >
+                      Insert
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1050,5 +1317,182 @@ export function ProjectHistoryModal({
         </div>
       )}
     </ModalFrame>
+  );
+}
+
+// 8. Cursor-Anchored Clipboard Figure Assistant Popover
+export function ClipboardFigurePopover({
+  image,
+  documentPath,
+  onInsertSnippet,
+  onClose,
+}: {
+  image: {
+    dataUrl: string;
+    base64: string;
+    fileName: string;
+    anchor: { x: number; y: number };
+  };
+  documentPath: string | null;
+  onInsertSnippet: (tex: string) => void;
+  onClose: () => void;
+}) {
+  const [fileName, setFileName] = useState(image.fileName);
+  const [caption, setCaption] = useState("Pasted figure.");
+  const [label, setLabel] = useState(() => {
+    const stem = image.fileName.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    return `fig:${stem || "figure"}`;
+  });
+  const [widthFrac, setWidthFrac] = useState(0.75);
+  const [placement, setPlacement] = useState("htbp");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const safeName = (fileName.trim() || "pasted-figure.png").replace(/[^a-zA-Z0-9._-]/g, "_");
+  const relPath = `figures/${safeName.includes(".") ? safeName : `${safeName}.png`}`;
+  const previewSnippet = [
+    `\\begin{figure}[${placement}]`,
+    "  \\centering",
+    `  \\includegraphics[width=${widthFrac.toFixed(2)}\\textwidth]{${relPath}}`,
+    `  \\caption{${caption.trim() || "Figure caption."}}`,
+    `  \\label{${label.trim() || "fig:figure"}}`,
+    "\\end{figure}",
+  ].join("\n");
+
+  const popWidth = 440;
+  const popHeight = 430;
+  const left = Math.min(Math.max(12, image.anchor.x), Math.max(12, window.innerWidth - popWidth - 16));
+  const top = Math.min(Math.max(52, image.anchor.y + 6), Math.max(52, window.innerHeight - popHeight - 16));
+
+  async function handleInsert() {
+    setSaving(true);
+    setError(null);
+    try {
+      const savedRelPath = await invoke<string>("save_clipboard_figure", {
+        base64Data: image.base64,
+        fileName: safeName,
+        documentPath,
+      });
+      const finalSnippet = [
+        `\\begin{figure}[${placement}]`,
+        "  \\centering",
+        `  \\includegraphics[width=${widthFrac.toFixed(2)}\\textwidth]{${savedRelPath}}`,
+        `  \\caption{${caption.trim() || "Figure caption."}}`,
+        `  \\label{${label.trim() || "fig:figure"}}`,
+        "\\end{figure}",
+      ].join("\n");
+      onInsertSnippet(finalSnippet);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div
+      className="popover-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="clipboard-figure-popover"
+        role="dialog"
+        aria-label="Figure Assistant (From Clipboard)"
+        style={{ left: `${left}px`, top: `${top}px`, width: `${popWidth}px` }}
+      >
+        <div className="modal-header">
+          <div className="modal-title-row">
+            <ImagePlus size={15} />
+            <h3>Figure Assistant</h3>
+            <span className="template-badge">From Clipboard</span>
+          </div>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        <div className="modal-body scroller">
+          <div className="form-grid">
+            <div className="clipboard-preview-row">
+              <img src={image.dataUrl} alt="Clipboard figure preview" className="clipboard-thumb" />
+              <div className="clipboard-meta">
+                <label>
+                  <span>File Name (saved in figures/)</span>
+                  <input
+                    type="text"
+                    value={fileName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFileName(val);
+                      const stem = val.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+                      if (stem) setLabel(`fig:${stem}`);
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <label>
+                <span>Width ({Math.round(widthFrac * 100)}% \textwidth)</span>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={1.0}
+                  step={0.05}
+                  value={widthFrac}
+                  onChange={(e) => setWidthFrac(Number(e.target.value))}
+                />
+              </label>
+              <label>
+                <span>Placement</span>
+                <select value={placement} onChange={(e) => setPlacement(e.target.value)}>
+                  <option value="htbp">Here [htbp]</option>
+                  <option value="t">Top [t]</option>
+                  <option value="b">Bottom [b]</option>
+                  <option value="p">Page [p]</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="form-row-2">
+              <label>
+                <span>Caption</span>
+                <input
+                  type="text"
+                  autoFocus
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>Label</span>
+                <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} />
+              </label>
+            </div>
+
+            <pre className="tex-log">{previewSnippet}</pre>
+            {error && <p className="error-text">{error}</p>}
+          </div>
+
+          <div className="modal-footer">
+            <button type="button" className="tb-btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="tb-btn tb-btn-primary"
+              disabled={saving}
+              onClick={() => void handleInsert()}
+            >
+              {saving ? "Saving..." : "Insert Figure"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -2,6 +2,19 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.3.6] — 2026-12-08
+
+### Added & Improved
+- **Direct `.bib` Editor Tab Switcher & Structured Bibliography Management (macOS & Windows/Tauri)**:
+  - Added an editor header tab switcher (`EditorBufferTarget` — `.tex` / `.bib`) allowing instant toggling between the main `.tex` manuscript and `references.bib` inside the main syntax-highlighted code editor.
+  - Added a structured BibTeX Entry Editor (`BibEntryEditorSheetView` on macOS and structured form in `CitationPickerModal` on Tauri desktop) supporting entry types (`@article`, `@inproceedings`, `@book`, `@incollection`, `@techreport`, `@phdthesis`, `@mastersthesis`, `@misc`), one-click collision-safe **Auto Key** generation, and a live formatted BibTeX preview.
+  - Added `BibliographyService.buildEntry`, `upsertEntry`, `deleteEntry`, and `duplicateEntry` (and matching desktop utilities in `desktop/src/utils/academic.ts`) with **New Entry**, **Edit**, **Duplicate**, and **Delete** controls in the BibTeX sidebar tab and Citation Picker popover.
+- **Cursor-Anchored Clipboard Image Paste Figure Assistant**:
+  - Added cursor-anchored clipboard image paste detection (`⌘V` / `Ctrl+V`) in the code editor to stage pasted PNG/JPEG images into `figures/` with customizable filenames and captions.
+- Bumped application version to `0.3.6` (Build `11`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.3.6-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.3.5] — 2026-11-30
 
 ### Added & Improved

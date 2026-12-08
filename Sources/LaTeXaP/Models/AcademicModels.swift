@@ -2,6 +2,20 @@ import Foundation
 
 // MARK: - Bibliography, Citations & Style Models
 
+public enum EditorBufferTarget: String, Codable, CaseIterable, Identifiable, Sendable {
+    case tex
+    case bib
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .tex: return "Document (.tex)"
+        case .bib: return "Bibliography (.bib)"
+        }
+    }
+}
+
 public enum CitationCommandStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case cite
     case parencite
