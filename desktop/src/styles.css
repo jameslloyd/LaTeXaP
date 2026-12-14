@@ -548,6 +548,11 @@ body,
   border-radius: 3px;
   cursor: crosshair;
   flex-shrink: 0;
+  contain: layout style paint;
+}
+
+.pdf-page-sheet canvas {
+  display: block;
 }
 
 .synctex-highlight {

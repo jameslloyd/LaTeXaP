@@ -10,7 +10,7 @@ public final class DocumentViewModel: ObservableObject {
         didSet {
             if sourceText != oldValue {
                 refreshDirtyFlag()
-                refreshDerivedMetadata()
+                refreshDerivedMetadata(immediateHeavyAnalysis: false)
                 if autoCompileEnabled, !isInGitConflictState {
                     scheduleDebouncedCompilation()
                 }
@@ -29,8 +29,16 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var staticLintWarnings: [LaTeXDiagnostic] = []
     @Published public var consoleLog: String = ""
     @Published public var pdfURL: URL?
+    @Published public var pdfDocument: PDFDocument?
     @Published public var pdfRevision: Int = 0
     @Published public var synctexData: SyncTeXData?
+    @Published public var fastDraftModeEnabled: Bool = false {
+        didSet {
+            if fastDraftModeEnabled != oldValue, autoCompileEnabled, !isInGitConflictState {
+                scheduleDebouncedCompilation()
+            }
+        }
+    }
     @Published public var outlineItems: [DocumentOutlineItem] = []
     @Published public var bibEntries: [BibEntry] = []
     @Published public var documentLabels: [DocumentLabelItem] = []
@@ -124,7 +132,7 @@ public final class DocumentViewModel: ObservableObject {
         didSet {
             if managedBibContent != oldValue {
                 refreshDirtyFlag()
-                refreshDerivedMetadata()
+                refreshDerivedMetadata(immediateHeavyAnalysis: false)
                 if autoCompileEnabled, !isInGitConflictState {
                     scheduleDebouncedCompilation()
                 }
@@ -214,6 +222,8 @@ public final class DocumentViewModel: ObservableObject {
     private let userDefaults: UserDefaults
     public let tempFiguresDirectory: URL
     private var debounceTask: Task<Void, Never>?
+    private var metadataDebounceTask: Task<Void, Never>?
+    private var latestSyncTeXURL: URL?
     private var lastCompilerDiagnostics: [LaTeXDiagnostic] = []
     private var lastRenderedPageCount: Int = 0
     private var ignoredSpellingWords: Set<String> = []
@@ -315,6 +325,7 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     deinit {
+        metadataDebounceTask?.cancel()
         backgroundSyncTask?.cancel()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -428,10 +439,65 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
-    private func refreshDerivedMetadata() {
+    private func refreshDerivedMetadata(immediateHeavyAnalysis: Bool = true) {
         outlineItems = OutlineParser.parse(source: sourceText)
         bibEntries = BibliographyService.extractEntries(fromSource: sourceText, bibFileContent: managedBibContent)
         documentLabels = BibliographyService.extractLabels(from: sourceText)
+        isBlindReviewEnabled = sourceText.contains("\\linenumbers")
+        isDoubleSpacedEnabled = sourceText.contains("\\doublespacing")
+        isEmphAliasToTextitEnabled = Self.containsEmphToTextitAlias(in: sourceText)
+
+        metadataDebounceTask?.cancel()
+        if immediateHeavyAnalysis {
+            applyHeavyDerivedMetadataSynchronously()
+        } else {
+            let sourceSnapshot = sourceText
+            let bibSnapshot = bibEntries
+            let compilerDiagsSnapshot = lastCompilerDiagnostics
+            let pageCountSnapshot = lastRenderedPageCount
+            let docDirSnapshot = currentFileURL?.deletingLastPathComponent()
+            let tempFigsSnapshot = tempFiguresDirectory
+            let rubricSnapshot = rubricTargets
+
+            metadataDebounceTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 220_000_000) // 220ms debounce keeps editor & PDFKit at 120Hz
+                guard !Task.isCancelled else { return }
+
+                let computed = await Task.detached(priority: .utility) {
+                    let docStats = Expl3Linter.computeStatistics(source: sourceSnapshot)
+                    let lintWarnings = Expl3Linter.lint(source: sourceSnapshot)
+                    let combinedDiags = compilerDiagsSnapshot + lintWarnings
+                    let demystified = ContextSuggestionsEngine.demystify(diagnostics: combinedDiags, source: sourceSnapshot)
+                    let acadStats = Expl3Linter.computeAcademicStatistics(
+                        source: sourceSnapshot,
+                        bibEntries: bibSnapshot,
+                        pageCount: pageCountSnapshot
+                    )
+                    let preflight = AcademicPreflightService.analyze(
+                        source: sourceSnapshot,
+                        bibEntries: bibSnapshot,
+                        diagnostics: combinedDiags,
+                        documentDirectory: docDirSnapshot,
+                        tempFiguresDirectory: tempFigsSnapshot,
+                        stats: acadStats,
+                        rubricTargets: rubricSnapshot
+                    )
+                    return (docStats, lintWarnings, combinedDiags, demystified, acadStats, preflight)
+                }.value
+
+                guard !Task.isCancelled, let self, self.sourceText == sourceSnapshot else { return }
+                self.documentStats = computed.0
+                self.staticLintWarnings = computed.1
+                self.diagnostics = computed.2
+                self.demystifiedDiagnostics = computed.3
+                self.academicStats = computed.4
+                self.preflightReport = computed.5
+                self.refreshSpellingIssues()
+            }
+        }
+    }
+
+    private func applyHeavyDerivedMetadataSynchronously() {
         documentStats = Expl3Linter.computeStatistics(source: sourceText)
         staticLintWarnings = Expl3Linter.lint(source: sourceText)
         diagnostics = lastCompilerDiagnostics + staticLintWarnings
@@ -450,9 +516,6 @@ public final class DocumentViewModel: ObservableObject {
             stats: academicStats,
             rubricTargets: rubricTargets
         )
-        isBlindReviewEnabled = sourceText.contains("\\linenumbers")
-        isDoubleSpacedEnabled = sourceText.contains("\\doublespacing")
-        isEmphAliasToTextitEnabled = Self.containsEmphToTextitAlias(in: sourceText)
         refreshSpellingIssues()
     }
 
@@ -486,18 +549,20 @@ public final class DocumentViewModel: ObservableObject {
         debounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 550_000_000) // 550ms debounce for smooth realtime typing
             guard !Task.isCancelled else { return }
-            await self?.compileNow()
+            await self?.compileNow(forceFull: false)
         }
     }
 
-    public func compileNow() async {
+    public func compileNow(forceFull: Bool = false) async {
         debounceTask?.cancel()
         compilationState = .compiling(status: "Running Tectonic (LaTeX3 + SyncTeX)...")
 
         let codeSnapshot = sourceText
+        let bibSnapshot = managedBibContent
+        let draftSnapshot = fastDraftModeEnabled
         let docDir = currentFileURL?.deletingLastPathComponent()
         var additionalTextFiles: [String: String] = [:]
-        let trimmedBib = managedBibContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBib = bibSnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedBib.isEmpty {
             additionalTextFiles["references.bib"] = trimmedBib + "\n"
         }
@@ -512,7 +577,10 @@ public final class DocumentViewModel: ObservableObject {
             documentDirectory: docDir,
             fontDirectories: [fontLibraryService.fontsDirectory],
             additionalTextFiles: additionalTextFiles,
-            assetSearchDirectories: assetDirs
+            assetSearchDirectories: assetDirs,
+            forceFull: forceFull,
+            draftMode: draftSnapshot,
+            parseSyncTeXImmediately: false
         )
 
         lastCompilerDiagnostics = result.diagnostics
@@ -521,13 +589,17 @@ public final class DocumentViewModel: ObservableObject {
         consoleLog = result.logOutput
 
         if result.success, let url = result.pdfURL {
+            // Instantiate PDFDocument once from pre-read Data instead of twice from disk
+            let loadedDoc = result.pdfData.flatMap { PDFDocument(data: $0) } ?? PDFDocument(url: url)
             pdfURL = url
+            pdfDocument = loadedDoc
             pdfRevision += 1
             lastCompiledSourceText = codeSnapshot
-            lastCompiledBibContent = managedBibContent
+            lastCompiledBibContent = bibSnapshot
             syncCompiledPDFToActiveProjectIfNeeded()
+            latestSyncTeXURL = result.synctexURL
             synctexData = result.synctexData
-            let pageCount = PDFDocument(url: url)?.pageCount ?? 1
+            let pageCount = loadedDoc?.pageCount ?? 1
             lastRenderedPageCount = pageCount
             academicStats = Expl3Linter.computeAcademicStatistics(
                 source: sourceText,
@@ -560,15 +632,27 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
+    private func resolvedSyncTeXData() -> SyncTeXData? {
+        if let existing = synctexData {
+            return existing
+        }
+        guard let url = latestSyncTeXURL,
+              let parsed = SyncTeXParser.parse(synctexGzURL: url) else {
+            return nil
+        }
+        synctexData = parsed
+        return parsed
+    }
+
     public func triggerForwardSync() {
-        guard let sync = synctexData else { return }
+        guard let sync = resolvedSyncTeXData() else { return }
         if let box = sync.forwardSearch(line: cursorLine) {
             forwardSyncBox = box
         }
     }
 
     public func handleBackwardSync(page: Int, xPt: Double, yTopPt: Double) {
-        guard let sync = synctexData else { return }
+        guard let sync = resolvedSyncTeXData() else { return }
         if let line = sync.backwardSearch(page: page, xPt: xPt, yTopPt: yTopPt) {
             jumpToLineRequest = line
         }

@@ -612,6 +612,7 @@ pub fn save_and_commit_project(
     project: &AcademicProjectDescriptor,
     main_tex: &str,
     bib_content: &str,
+    compiled_pdf_bytes: Option<&[u8]>,
     compiled_pdf_base64: Option<&str>,
     custom_message: Option<&str>,
     push_immediately: bool,
@@ -632,9 +633,11 @@ pub fn save_and_commit_project(
     .map_err(|e| format!("Failed to update .gitignore: {e}"))?;
 
     if conn.include_pdfs_in_commits {
-        if let Some(b64) = compiled_pdf_base64 {
+        let pdf_path = main_path.with_extension("pdf");
+        if let Some(bytes) = compiled_pdf_bytes {
+            let _ = fs::write(&pdf_path, bytes);
+        } else if let Some(b64) = compiled_pdf_base64 {
             if let Ok(bytes) = BASE64.decode(b64.trim()) {
-                let pdf_path = main_path.with_extension("pdf");
                 let _ = fs::write(&pdf_path, bytes);
             }
         }

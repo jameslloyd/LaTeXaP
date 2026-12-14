@@ -222,7 +222,7 @@ public struct MainWorkspaceView: View {
                 autoCompileToolbarButton
 
                 Button {
-                    Task { await viewModel.compileNow() }
+                    Task { await viewModel.compileNow(forceFull: true) }
                 } label: {
                     Label("Compile", systemImage: "play.fill")
                 }
@@ -1778,6 +1778,43 @@ public struct MainWorkspaceView: View {
                 .accessibilityLabel("Automatically compile PDF as you type")
                 .accessibilityValue(viewModel.autoCompileEnabled ? "Active" : "Paused")
 
+                Button {
+                    viewModel.fastDraftModeEnabled.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "gauge.with.dots.needle.67percent")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(viewModel.fastDraftModeEnabled ? Color.orange : Color.secondary)
+                        Text("Draft")
+                            .lineLimit(1)
+                            .foregroundStyle(viewModel.fastDraftModeEnabled ? Color.primary : Color.secondary)
+                    }
+                    .font(.system(size: 10.5, weight: viewModel.fastDraftModeEnabled ? .semibold : .medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        viewModel.fastDraftModeEnabled
+                            ? Color.orange.opacity(0.16)
+                            : Color.secondary.opacity(0.10)
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                viewModel.fastDraftModeEnabled
+                                    ? Color.orange.opacity(0.60)
+                                    : Color.secondary.opacity(0.22),
+                                lineWidth: 1
+                            )
+                    )
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Fast Draft Mode: passes [draft] to skip heavy image/figure rendering while typing")
+                .accessibilityLabel("Fast Draft Mode")
+                .accessibilityValue(viewModel.fastDraftModeEnabled ? "Active" : "Off")
+
                 Text("(⌘-Click in PDF to jump to source line)")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -1811,6 +1848,7 @@ public struct MainWorkspaceView: View {
             ZStack {
                 PDFPreviewContainer(
                     pdfURL: viewModel.pdfURL,
+                    pdfDocument: viewModel.pdfDocument,
                     pdfRevision: viewModel.pdfRevision,
                     forwardSyncBox: $viewModel.forwardSyncBox,
                     zoomScale: $viewModel.pdfZoomScale,

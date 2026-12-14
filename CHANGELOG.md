@@ -2,6 +2,21 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.3.7] — 2026-12-14
+
+### Added & Improved
+- **Incremental Single-Pass Tectonic Compilation & Fast Draft Mode (macOS & Windows/Tauri)**:
+  - Preserved intermediate `.aux`, `.bbl`, and `.toc` files across live edits (`--keep-intermediates`) and added preamble + cross-reference/citation structure fingerprinting to run single-pass `--only-cached --pass tex --reruns 0` builds on prose edits (2×–4× faster live rebuilds), with automatic full-pass fallback on cache misses or structural edits.
+  - Added line-preserving **Fast Draft Mode** (**Draft** pill in the Live PDF Preview header) that injects `[draft]` into `\documentclass` on the same line to skip heavy figure rendering during rapid editing without shifting diagnostic or SyncTeX line numbers.
+  - Eliminated per-compile figure byte-copying in Tauri via `-Z search-path` and added immediate child-process cancellation for superseded builds.
+- **Zero-Base64 Binary PDF IPC, Lazy SyncTeX & Virtualized Double-Buffered Viewer**:
+  - Replaced JSON Base64 PDF payloads and `atob()` decoding in Tauri with raw binary `ArrayBuffer` responses (`tauri::ipc::Response`) and lazy on-demand Rust-cached SyncTeX parsing.
+  - Upgraded `PdfPreview.tsx` with `IntersectionObserver` viewport virtualization, flicker-free offscreen double-buffered canvas swapping, CSS layout/paint containment, and instant CSS zoom decoupled from `PDFDocumentProxy` reloading.
+  - Optimized macOS native preview & typing responsiveness by loading `PDFDocument` once from background-read `Data`, deferring `SyncTeXParser` decompression until invoked, debouncing heavy `Expl3Linter` / preflight / spellcheck passes off `@MainActor`, and fingerprinting font/figure symlink staging.
+- Bumped application version to `0.3.7` (Build `12`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.3.7-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.3.6] — 2026-12-08
 
 ### Added & Improved

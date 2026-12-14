@@ -26,6 +26,7 @@ public final class InteractivePDFView: PDFView {
 
 public struct PDFPreviewContainer: NSViewRepresentable {
     public let pdfURL: URL?
+    public let pdfDocument: PDFDocument?
     public let pdfRevision: Int
     @Binding public var forwardSyncBox: SyncTeXBox?
     @Binding public var zoomScale: CGFloat
@@ -33,12 +34,14 @@ public struct PDFPreviewContainer: NSViewRepresentable {
 
     public init(
         pdfURL: URL?,
+        pdfDocument: PDFDocument? = nil,
         pdfRevision: Int,
         forwardSyncBox: Binding<SyncTeXBox?>,
         zoomScale: Binding<CGFloat>,
         onBackwardSync: @escaping (Int, Double, Double) -> Void
     ) {
         self.pdfURL = pdfURL
+        self.pdfDocument = pdfDocument
         self.pdfRevision = pdfRevision
         self._forwardSyncBox = forwardSyncBox
         self._zoomScale = zoomScale
@@ -73,7 +76,7 @@ public struct PDFPreviewContainer: NSViewRepresentable {
             onBackwardSync(pageNumber, xPt, yTopPt)
         }
 
-        if context.coordinator.lastLoadedRevision != pdfRevision, let url = pdfURL {
+        if context.coordinator.lastLoadedRevision != pdfRevision, (pdfDocument != nil || pdfURL != nil) {
             // Preserve current scroll position & page across live rebuilds
             let previousPageIndex: Int? = {
                 guard let currentDoc = pdfView.document,
@@ -82,7 +85,8 @@ public struct PDFPreviewContainer: NSViewRepresentable {
             }()
             let previousScrollOrigin = pdfView.documentView?.enclosingScrollView?.contentView.bounds.origin
 
-            if let newDoc = PDFDocument(url: url) {
+            let resolvedDoc = pdfDocument ?? pdfURL.flatMap { PDFDocument(url: $0) }
+            if let newDoc = resolvedDoc {
                 pdfView.document = newDoc
                 context.coordinator.lastLoadedRevision = pdfRevision
 

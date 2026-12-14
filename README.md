@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.3.6</strong> (Build 11) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.3.7</strong> (Build 12) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 <p align="center">
@@ -52,8 +52,8 @@
 
 ## Key Features
 
-1. **Real-Time LaTeX3 (`expl3` & `xparse`) Compilation**
-   - Uses an embedded **Tectonic** engine (`XeTeX` + `LaTeX3` programming layer) with debounced live compilation as you type.
+1. **Real-Time Incremental LaTeX3 (`expl3` & `xparse`) Compilation (`v0.3.7`)**
+   - Uses an embedded **Tectonic** engine (`XeTeX` + `LaTeX3` programming layer) with debounced live compilation, persistent `.aux`/`.bbl` reuse, automatic single-pass `--only-cached --pass tex --reruns 0` prose rebuilds, and a line-preserving **Fast Draft** toggle.
    - Zero TeX Live setup required: Tectonic automatically fetches and caches any missing CTAN packages (`siunitx`, `mathtools`, `tikz`, `booktabs`, `cleveref`, `pythonhighlight`, etc.) on demand.
 
 2. **Split-Pane Native Editor & PDF Preview**

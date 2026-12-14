@@ -2509,4 +2509,40 @@ struct LaTeXaPTests {
         #expect(vm.bibEntries.count == 1)
         #expect(vm.bibEntries.first?.key == "knuth1986tex")
     }
+
+    @Test func tectonicIncrementalFastPassAndDraftOption() async {
+        let baseDoc = #"""
+        \documentclass[11pt]{article}
+        \begin{document}
+        \section{Intro}\label{sec:intro}
+        Initial paragraph referencing Section~\ref{sec:intro}.
+        \end{document}
+        """#
+        let drafted = TectonicService.applyDraftClassOption(to: baseDoc)
+        #expect(drafted.contains("\\documentclass[draft,11pt]{article}"))
+        #expect(drafted.components(separatedBy: "\n").count == baseDoc.components(separatedBy: "\n").count)
+
+        let service = TectonicService()
+        let first = await service.compile(source: baseDoc, parseSyncTeXImmediately: false)
+        #expect(first.success)
+        #expect(first.fastPass == false)
+        #expect(first.pdfData != nil)
+        #expect(first.synctexData == nil)
+        #expect(first.synctexURL != nil)
+
+        // Prose-only edit reuses intermediates via single-pass --only-cached --pass tex --reruns 0
+        let proseEdit = baseDoc.replacingOccurrences(of: "Initial paragraph", with: "Revised fast-pass paragraph")
+        let second = await service.compile(source: proseEdit, parseSyncTeXImmediately: false)
+        #expect(second.success)
+        #expect(second.fastPass == true)
+
+        // Adding a new \label invalidates structure signature and triggers full multi-pass
+        let structureEdit = proseEdit.replacingOccurrences(
+            of: "Revised fast-pass paragraph",
+            with: "\\subsection{Added}\\label{sec:added}\nRevised fast-pass paragraph"
+        )
+        let third = await service.compile(source: structureEdit, parseSyncTeXImmediately: false)
+        #expect(third.success)
+        #expect(third.fastPass == false)
+    }
 }

@@ -98,10 +98,13 @@ export interface SyncTeXIndex {
 
 export interface CompileResult {
   success: boolean;
-  pdf_base64: string | null;
+  cancelled: boolean;
+  pdf_revision: number;
+  has_pdf: boolean;
+  has_synctex: boolean;
+  fast_pass: boolean;
   log_output: string;
   diagnostics: LaTeXDiagnostic[];
-  synctex: SyncTeXIndex;
   duration_ms: number;
   engine_path: string | null;
 }

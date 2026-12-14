@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tauri::Manager;
 
 use crate::export_zip::{export_submission_zip, ExportBundleResult};
@@ -21,7 +22,7 @@ use crate::git_repo::{
     GitSyncStatus, ProjectFilesPayload,
 };
 use crate::synctex::{backward_lookup, forward_lookup, SyncTeXBox, SyncTeXIndex};
-use crate::tectonic::{compile_latex_source, locate_tectonic_binary, CompileResult, EngineInfo};
+use crate::tectonic::{locate_tectonic_binary, CompileResult, EngineInfo, TectonicCompiler};
 use crate::updater::{check_github_release, ReleaseUpdateInfo};
 
 #[tauri::command]
@@ -38,9 +39,12 @@ fn get_engine_info(app: tauri::AppHandle) -> EngineInfo {
 #[tauri::command]
 async fn compile_latex(
     app: tauri::AppHandle,
+    compiler: tauri::State<'_, Arc<TectonicCompiler>>,
     source: String,
     bib_content: Option<String>,
     document_path: Option<String>,
+    force_full: Option<bool>,
+    draft_mode: Option<bool>,
 ) -> Result<CompileResult, String> {
     let resource_dir = app.path().resource_dir().ok();
     let doc_dir = document_path
@@ -48,18 +52,44 @@ async fn compile_latex(
         .map(PathBuf::from)
         .and_then(|p| p.parent().map(|parent| parent.to_path_buf()));
     let fonts_dir = fonts_root_dir().ok();
+    let compiler_arc = compiler.inner().clone();
+    let full = force_full.unwrap_or(false);
+    let draft = draft_mode.unwrap_or(false);
 
     tauri::async_runtime::spawn_blocking(move || {
-        compile_latex_source(
+        compiler_arc.compile(
             &source,
             bib_content.as_deref(),
             doc_dir.as_deref(),
             resource_dir.as_deref(),
             fonts_dir.as_deref(),
+            full,
+            draft,
         )
     })
     .await
     .map_err(|e| format!("Compile task panicked: {e}"))
+}
+
+#[tauri::command]
+fn read_compiled_pdf(
+    compiler: tauri::State<'_, Arc<TectonicCompiler>>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = compiler
+        .latest_pdf_bytes()
+        .ok_or_else(|| "No compiled PDF is currently cached.".to_string())?;
+    Ok(tauri::ipc::Response::new(bytes.as_ref().clone()))
+}
+
+#[tauri::command]
+fn export_compiled_pdf(
+    path: String,
+    compiler: tauri::State<'_, Arc<TectonicCompiler>>,
+) -> Result<(), String> {
+    let bytes = compiler
+        .latest_pdf_bytes()
+        .ok_or_else(|| "No compiled PDF is available to export.".to_string())?;
+    fs::write(&path, bytes.as_slice()).map_err(|e| format!("Failed to export PDF to {path}: {e}"))
 }
 
 #[tauri::command]
@@ -81,13 +111,31 @@ fn export_pdf_bytes(path: String, pdf_base64: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn synctex_forward(index: SyncTeXIndex, line: usize) -> Option<SyncTeXBox> {
-    forward_lookup(&index, line)
+fn synctex_forward(
+    compiler: tauri::State<'_, Arc<TectonicCompiler>>,
+    line: usize,
+    index: Option<SyncTeXIndex>,
+) -> Option<SyncTeXBox> {
+    if let Some(ref idx) = index {
+        return forward_lookup(idx, line);
+    }
+    let cached = compiler.current_synctex();
+    forward_lookup(&cached, line)
 }
 
 #[tauri::command]
-fn synctex_backward(index: SyncTeXIndex, page: usize, x: f64, y: f64) -> Option<usize> {
-    backward_lookup(&index, page, x, y)
+fn synctex_backward(
+    compiler: tauri::State<'_, Arc<TectonicCompiler>>,
+    page: usize,
+    x: f64,
+    y: f64,
+    index: Option<SyncTeXIndex>,
+) -> Option<usize> {
+    if let Some(ref idx) = index {
+        return backward_lookup(idx, page, x, y);
+    }
+    let cached = compiler.current_synctex();
+    backward_lookup(&cached, page, x, y)
 }
 
 // MARK: - Submission Bundle Export
@@ -167,7 +215,7 @@ async fn search_crossref(query: String) -> Result<serde_json::Value, String> {
         return Ok(serde_json::json!([]));
     }
     let client = reqwest::Client::builder()
-        .user_agent("LaTeXaP-Desktop/0.3.6 (mailto:latexap@example.com)")
+        .user_agent("LaTeXaP-Desktop/0.3.7 (mailto:latexap@example.com)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -247,6 +295,7 @@ fn git_open_project(
 
 #[tauri::command]
 async fn git_save_and_commit(
+    compiler: tauri::State<'_, Arc<TectonicCompiler>>,
     connection: GitRepoConnection,
     project: AcademicProjectDescriptor,
     main_tex: String,
@@ -255,12 +304,14 @@ async fn git_save_and_commit(
     custom_message: Option<String>,
     push_immediately: bool,
 ) -> Result<CommitSyncResponse, String> {
+    let cached_pdf = compiler.latest_pdf_bytes();
     tauri::async_runtime::spawn_blocking(move || {
         save_and_commit_project(
             &connection,
             &project,
             &main_tex,
             &bib_content,
+            cached_pdf.as_deref().map(Vec::as_slice),
             compiled_pdf_base64.as_deref(),
             custom_message.as_deref(),
             push_immediately,
@@ -334,11 +385,14 @@ async fn check_for_update() -> Result<ReleaseUpdateInfo, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(Arc::new(TectonicCompiler::new()))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             get_engine_info,
             compile_latex,
+            read_compiled_pdf,
+            export_compiled_pdf,
             read_text_file,
             write_text_file,
             export_pdf_bytes,

@@ -3,15 +3,47 @@ import Foundation
 public struct CompilationResult: Sendable {
     public let success: Bool
     public let pdfURL: URL?
+    public let pdfData: Data?
+    public let synctexURL: URL?
     public let synctexData: SyncTeXData?
     public let diagnostics: [LaTeXDiagnostic]
     public let logOutput: String
     public let durationMs: Int
+    public let fastPass: Bool
+
+    public init(
+        success: Bool,
+        pdfURL: URL?,
+        pdfData: Data? = nil,
+        synctexURL: URL? = nil,
+        synctexData: SyncTeXData?,
+        diagnostics: [LaTeXDiagnostic],
+        logOutput: String,
+        durationMs: Int,
+        fastPass: Bool = false
+    ) {
+        self.success = success
+        self.pdfURL = pdfURL
+        self.pdfData = pdfData
+        self.synctexURL = synctexURL
+        self.synctexData = synctexData
+        self.diagnostics = diagnostics
+        self.logOutput = logOutput
+        self.durationMs = durationMs
+        self.fastPass = fastPass
+    }
 }
 
 public actor TectonicService {
     private let workspaceDir: URL
     private var currentProcess: Process?
+    private var lastPreambleSignature: Int?
+    private var lastAdditionalFilesSignature: Int?
+    private var lastStructureSignature: Int?
+    private var lastDocumentDirectoryPath: String?
+    private var lastCompileSucceeded: Bool = false
+    private var lastStagedFontsFingerprint: String?
+    private var lastStagedFiguresFingerprint: String?
 
     public init(workspaceDirectory: URL? = nil) {
         if let workspaceDirectory {
@@ -64,7 +96,10 @@ public actor TectonicService {
         documentDirectory: URL? = nil,
         fontDirectories: [URL] = [],
         additionalTextFiles: [String: String] = [:],
-        assetSearchDirectories: [URL] = []
+        assetSearchDirectories: [URL] = [],
+        forceFull: Bool = false,
+        draftMode: Bool = false,
+        parseSyncTeXImmediately: Bool = true
     ) async -> CompilationResult {
         cancelRunningCompilation()
         let startTime = DispatchTime.now()
@@ -92,17 +127,34 @@ public actor TectonicService {
         stageAdditionalTextFiles(additionalTextFiles, into: buildDir)
         stageFigureAssets(from: assetSearchDirectories, documentDirectory: documentDirectory, into: buildDir)
 
+        let effectiveSource = draftMode ? Self.applyDraftClassOption(to: source) : source
+        let preambleSig = Self.computePreambleSignature(source: effectiveSource, draftMode: draftMode)
+        let additionalSig = Self.computeAdditionalFilesSignature(additionalTextFiles)
+        let structureSig = Self.computeStructureSignature(source: effectiveSource)
+        let docDirPath = documentDirectory?.standardizedFileURL.path
+
+        let preambleChanged = (lastPreambleSignature != preambleSig)
+        let additionalChanged = (lastAdditionalFilesSignature != additionalSig)
+        let structureChanged = (lastStructureSignature != structureSig)
+        let docDirChanged = (lastDocumentDirectoryPath != docDirPath)
+
         let texFileURL = buildDir.appendingPathComponent("document.tex")
         let pdfFileURL = buildDir.appendingPathComponent("document.pdf")
         let logFileURL = buildDir.appendingPathComponent("document.log")
         let synctexURL = buildDir.appendingPathComponent("document.synctex.gz")
+        let auxFileURL = buildDir.appendingPathComponent("document.aux")
 
-        // Remove stale auxiliary files (e.g. .aux/.bbl/.bcf from a previous biblatex or document class run)
-        for ext in ["aux", "bbl", "bcf", "blg", "log", "out", "run.xml", "toc", "lof", "lot"] {
-            try? FileManager.default.removeItem(at: buildDir.appendingPathComponent("document.\(ext)"))
+        // Only wipe auxiliary files when preamble or document folder changes (e.g. switching biblatex/natbib or document class)
+        if preambleChanged || docDirChanged {
+            for ext in ["aux", "bbl", "bcf", "blg", "log", "out", "run.xml", "toc", "lof", "lot"] {
+                try? FileManager.default.removeItem(at: buildDir.appendingPathComponent("document.\(ext)"))
+            }
+        } else {
+            try? FileManager.default.removeItem(at: logFileURL)
         }
+
         do {
-            try source.write(to: texFileURL, atomically: true, encoding: .utf8)
+            try effectiveSource.write(to: texFileURL, atomically: true, encoding: .utf8)
         } catch {
             let diag = LaTeXDiagnostic(
                 line: nil,
@@ -119,6 +171,97 @@ public actor TectonicService {
             )
         }
 
+        let auxExists = FileManager.default.fileExists(atPath: auxFileURL.path)
+        let canFastPass = !forceFull
+            && lastCompileSucceeded
+            && auxExists
+            && !preambleChanged
+            && !additionalChanged
+            && !structureChanged
+            && !docDirChanged
+        let useOnlyCached = lastCompileSucceeded && !preambleChanged
+
+        var usedFastPass = canFastPass
+        var runOutput = await runTectonicProcess(
+            tectonicPath: tectonicPath,
+            buildDir: buildDir,
+            texFileURL: texFileURL,
+            documentDirectory: documentDirectory,
+            fontDirectories: fontDirectories,
+            assetSearchDirectories: assetSearchDirectories,
+            fastPass: usedFastPass,
+            onlyCached: useOnlyCached
+        )
+
+        if runOutput.exitCode != 0
+            && (useOnlyCached || usedFastPass)
+            && Self.shouldRetryFullCompile(stderr: runOutput.stdErrStr) {
+            usedFastPass = false
+            runOutput = await runTectonicProcess(
+                tectonicPath: tectonicPath,
+                buildDir: buildDir,
+                texFileURL: texFileURL,
+                documentDirectory: documentDirectory,
+                fontDirectories: fontDirectories,
+                assetSearchDirectories: assetSearchDirectories,
+                fastPass: false,
+                onlyCached: false
+            )
+        }
+
+        let stdOutStr = runOutput.stdOutStr
+        let stdErrStr = runOutput.stdErrStr
+        let exitCode = runOutput.exitCode
+        let texLogStr = (try? String(contentsOf: logFileURL, encoding: .utf8)) ?? ""
+
+        let combinedConsole = [stdOutStr, stdErrStr, texLogStr]
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n--- TeX Transcript (document.log) ---\n")
+
+        let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
+        let durationMs = Int(elapsedNs / 1_000_000)
+
+        let diagnostics = Self.parseDiagnostics(stderr: stdErrStr, stdout: stdOutStr, logFile: texLogStr)
+        let pdfExists = exitCode == 0 && FileManager.default.fileExists(atPath: pdfFileURL.path)
+        let pdfData = pdfExists ? (try? Data(contentsOf: pdfFileURL)) : nil
+        let hasSyncTeXFile = pdfExists && FileManager.default.fileExists(atPath: synctexURL.path)
+        let synctexData = (hasSyncTeXFile && parseSyncTeXImmediately)
+            ? SyncTeXParser.parse(synctexGzURL: synctexURL)
+            : nil
+
+        if pdfExists {
+            lastPreambleSignature = preambleSig
+            lastAdditionalFilesSignature = additionalSig
+            lastStructureSignature = structureSig
+            lastDocumentDirectoryPath = docDirPath
+            lastCompileSucceeded = true
+        } else {
+            lastCompileSucceeded = false
+        }
+
+        return CompilationResult(
+            success: pdfExists,
+            pdfURL: pdfExists ? pdfFileURL : nil,
+            pdfData: pdfData,
+            synctexURL: hasSyncTeXFile ? synctexURL : nil,
+            synctexData: synctexData,
+            diagnostics: diagnostics,
+            logOutput: combinedConsole,
+            durationMs: durationMs,
+            fastPass: pdfExists && usedFastPass
+        )
+    }
+
+    private func runTectonicProcess(
+        tectonicPath: String,
+        buildDir: URL,
+        texFileURL: URL,
+        documentDirectory: URL?,
+        fontDirectories: [URL],
+        assetSearchDirectories: [URL],
+        fastPass: Bool,
+        onlyCached: Bool
+    ) async -> (exitCode: Int32, stdOutStr: String, stdErrStr: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tectonicPath)
         process.currentDirectoryURL = documentDirectory ?? buildDir
@@ -126,10 +269,18 @@ public actor TectonicService {
             "-X",
             "--color", "never",
             "compile",
+            "--keep-intermediates",
             "--synctex",
-            "--keep-logs",
-            "--outdir", buildDir.path
+            "--keep-logs"
         ]
+        if onlyCached {
+            args.append("--only-cached")
+        }
+        if fastPass {
+            args.append(contentsOf: ["--pass", "tex", "--reruns", "0"])
+        }
+        args.append(contentsOf: ["--outdir", buildDir.path])
+
         var seenSearchPaths = Set<String>()
         var candidateSearchDirs: [URL] = []
         if let docDir = documentDirectory {
@@ -184,27 +335,7 @@ public actor TectonicService {
         let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         let stdOutStr = String(data: outData, encoding: .utf8) ?? ""
         let stdErrStr = String(data: errData, encoding: .utf8) ?? ""
-        let texLogStr = (try? String(contentsOf: logFileURL, encoding: .utf8)) ?? ""
-
-        let combinedConsole = [stdOutStr, stdErrStr, texLogStr]
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .joined(separator: "\n--- TeX Transcript (document.log) ---\n")
-
-        let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
-        let durationMs = Int(elapsedNs / 1_000_000)
-
-        let diagnostics = Self.parseDiagnostics(stderr: stdErrStr, stdout: stdOutStr, logFile: texLogStr)
-        let pdfExists = exitCode == 0 && FileManager.default.fileExists(atPath: pdfFileURL.path)
-        let synctexData = pdfExists ? SyncTeXParser.parse(synctexGzURL: synctexURL) : nil
-
-        return CompilationResult(
-            success: pdfExists,
-            pdfURL: pdfExists ? pdfFileURL : nil,
-            synctexData: synctexData,
-            diagnostics: diagnostics,
-            logOutput: combinedConsole,
-            durationMs: durationMs
-        )
+        return (exitCode, stdOutStr, stdErrStr)
     }
 
     private func stageAdditionalTextFiles(_ additionalTextFiles: [String: String], into buildDir: URL) {
@@ -243,20 +374,6 @@ public actor TectonicService {
             return
         }
 
-        // Clean stale staged symlinks inside buildDir/figures
-        if let existing = try? fm.contentsOfDirectory(
-            at: buildFiguresDir,
-            includingPropertiesForKeys: [.isSymbolicLinkKey],
-            options: []
-        ) {
-            for item in existing {
-                let vals = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
-                if vals?.isSymbolicLink == true {
-                    try? fm.removeItem(at: item)
-                }
-            }
-        }
-
         func isSafeNonSymlinkDirectory(_ url: URL, containedInside parent: URL? = nil) -> Bool {
             let std = url.standardizedFileURL
             let vals = try? std.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
@@ -291,7 +408,31 @@ public actor TectonicService {
             }
         }
 
-        guard !candidateDirs.isEmpty else { return }
+        guard !candidateDirs.isEmpty else {
+            lastStagedFiguresFingerprint = nil
+            return
+        }
+
+        let currentFingerprint = Self.directoryListingFingerprint(for: candidateDirs, allowedExtensions: allowedExtensions)
+        if currentFingerprint == lastStagedFiguresFingerprint,
+           fm.fileExists(atPath: buildFiguresDir.path) {
+            return
+        }
+
+        // Clean stale staged symlinks inside buildDir/figures only when asset directories actually changed
+        if let existing = try? fm.contentsOfDirectory(
+            at: buildFiguresDir,
+            includingPropertiesForKeys: [.isSymbolicLinkKey],
+            options: []
+        ) {
+            for item in existing {
+                let vals = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if vals?.isSymbolicLink == true {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
+
         try? fm.createDirectory(at: buildFiguresDir, withIntermediateDirectories: true)
 
         for dir in candidateDirs {
@@ -319,6 +460,7 @@ public actor TectonicService {
                 try? fm.createSymbolicLink(at: destLink, withDestinationURL: file)
             }
         }
+        lastStagedFiguresFingerprint = currentFingerprint
     }
 
     public static func validatedTextFileLeaf(_ rawName: String, allowedExtensions: Set<String> = ["bib", "sty", "cls", "tex", "bst", "cfg"]) -> String? {
@@ -369,6 +511,11 @@ public actor TectonicService {
     private func stageFontFiles(from fontDirectories: [URL], into buildDir: URL) {
         let allowedExtensions: Set<String> = ["ttf", "otf", "ttc"]
         let fm = FileManager.default
+        let fileDirs = fontDirectories.filter(\.isFileURL)
+        let currentFingerprint = Self.directoryListingFingerprint(for: fileDirs, allowedExtensions: allowedExtensions)
+        if currentFingerprint == lastStagedFontsFingerprint {
+            return
+        }
 
         // Clean up previous font symlinks so deleted fonts do not remain staged
         if let existingItems = try? fm.contentsOfDirectory(
@@ -387,7 +534,7 @@ public actor TectonicService {
         }
 
         // Create fresh symlinks for each regular, non-symlink font binary in the provided directories
-        for dir in fontDirectories where dir.isFileURL {
+        for dir in fileDirs {
             guard let files = try? fm.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
@@ -406,6 +553,162 @@ public actor TectonicService {
                 }
             }
         }
+        lastStagedFontsFingerprint = currentFingerprint
+    }
+
+    private static func directoryListingFingerprint(for directories: [URL], allowedExtensions: Set<String>) -> String {
+        let fm = FileManager.default
+        var entries: [String] = []
+        for dir in directories {
+            let dirPath = dir.standardizedFileURL.path
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                entries.append("\(dirPath):empty")
+                continue
+            }
+            for file in files {
+                let ext = file.pathExtension.lowercased()
+                guard allowedExtensions.contains(ext) else { continue }
+                let vals = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+                guard vals?.isRegularFile == true, vals?.isSymbolicLink != true else { continue }
+                let mtime = vals?.contentModificationDate?.timeIntervalSince1970 ?? 0
+                let size = vals?.fileSize ?? 0
+                entries.append("\(file.standardizedFileURL.path)|\(size)|\(mtime)")
+            }
+        }
+        entries.sort()
+        return entries.joined(separator: ";")
+    }
+
+    private static func stripTeXComment(_ line: String) -> Substring {
+        let utf8 = Array(line.utf8)
+        for idx in utf8.indices where utf8[idx] == UInt8(ascii: "%") {
+            var backslashes = 0
+            var j = idx
+            while j > 0 && utf8[j - 1] == UInt8(ascii: "\\") {
+                backslashes += 1
+                j -= 1
+            }
+            if backslashes % 2 == 0 {
+                if let strIdx = String.Index(utf16Offset: 0, in: line) as String.Index? {
+                    _ = strIdx
+                }
+                let prefixData = Data(utf8[..<idx])
+                if let decoded = String(data: prefixData, encoding: .utf8) {
+                    return Substring(decoded)
+                }
+            }
+        }
+        return Substring(line)
+    }
+
+    public static func computePreambleSignature(source: String, draftMode: Bool) -> Int {
+        var hasher = Hasher()
+        hasher.combine(draftMode)
+        let preamble: Substring
+        if let range = source.range(of: "\\begin{document}") {
+            preamble = source[..<range.lowerBound]
+        } else {
+            preamble = Substring(source)
+        }
+        for rawLine in preamble.split(separator: "\n", omittingEmptySubsequences: false) {
+            let cleaned = stripTeXComment(String(rawLine)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                hasher.combine(cleaned)
+            }
+        }
+        return hasher.finalize()
+    }
+
+    private static func computeAdditionalFilesSignature(_ files: [String: String]) -> Int {
+        var hasher = Hasher()
+        for key in files.keys.sorted() {
+            hasher.combine(key)
+            hasher.combine(files[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        }
+        return hasher.finalize()
+    }
+
+    public static func computeStructureSignature(source: String) -> Int {
+        let structuralPrefixes = [
+            "\\cite", "\\nocite", "\\parencite", "\\textcite", "\\autocite", "\\footcite",
+            "\\bibliography", "\\printbibliography", "\\addbibresource",
+            "\\label", "\\ref", "\\eqref", "\\pageref", "\\autoref", "\\cref", "\\Cref",
+            "\\section", "\\subsection", "\\subsubsection", "\\chapter", "\\part", "\\caption",
+            "\\tableofcontents", "\\listoffigures", "\\listoftables",
+            "\\input", "\\include", "\\bibitem"
+        ]
+        var hasher = Hasher()
+        let body: Substring
+        if let range = source.range(of: "\\begin{document}") {
+            body = source[range.lowerBound...]
+        } else {
+            body = Substring(source)
+        }
+        for rawLine in body.split(separator: "\n", omittingEmptySubsequences: false) {
+            let active = String(stripTeXComment(String(rawLine)))
+            var searchStart = active.startIndex
+            while searchStart < active.endIndex,
+                  let bsIdx = active[searchStart...].firstIndex(of: "\\") {
+                let tail = active[bsIdx...]
+                if structuralPrefixes.contains(where: { tail.hasPrefix($0) }) {
+                    if let closeBrace = tail.firstIndex(of: "}") {
+                        let nextIdx = active.index(after: closeBrace)
+                        hasher.combine(String(tail[..<nextIdx]).trimmingCharacters(in: .whitespaces))
+                        searchStart = nextIdx
+                    } else {
+                        hasher.combine(String(tail.prefix(96)).trimmingCharacters(in: .whitespaces))
+                        searchStart = active.index(after: bsIdx)
+                    }
+                } else {
+                    searchStart = active.index(after: bsIdx)
+                }
+            }
+        }
+        return hasher.finalize()
+    }
+
+    /// Injects `draft` into `\documentclass` on the exact same line so diagnostic and SyncTeX line numbers never shift.
+    public static func applyDraftClassOption(to source: String) -> String {
+        var lines = source.components(separatedBy: "\n")
+        for i in lines.indices {
+            let active = String(stripTeXComment(lines[i]))
+            guard let range = active.range(of: "\\documentclass") else { continue }
+            let offset = active.distance(from: active.startIndex, to: range.upperBound)
+            let line = lines[i]
+            guard let lineAfterCmd = line.index(line.startIndex, offsetBy: offset, limitedBy: line.endIndex) else {
+                continue
+            }
+            let suffix = line[lineAfterCmd...]
+            let trimmed = suffix.drop { $0 == " " || $0 == "\t" }
+            let wsCount = suffix.count - trimmed.count
+            let insertAt = line.index(lineAfterCmd, offsetBy: wsCount)
+            if trimmed.first == "[" {
+                var modified = line
+                let afterBracket = modified.index(after: insertAt)
+                modified.insert(contentsOf: "draft,", at: afterBracket)
+                lines[i] = modified
+                break
+            } else if trimmed.first == "{" {
+                var modified = line
+                modified.insert(contentsOf: "[draft]", at: insertAt)
+                lines[i] = modified
+                break
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func shouldRetryFullCompile(stderr: String) -> Bool {
+        let lower = stderr.lowercased()
+        return lower.contains("only-cached")
+            || lower.contains("not found in cache")
+            || lower.contains("cannot fetch")
+            || lower.contains("network")
+            || lower.contains("file ended while scanning use of")
     }
 
     public static func injectFontEnvironment(fontDirectories: [URL], into env: inout [String: String]) {

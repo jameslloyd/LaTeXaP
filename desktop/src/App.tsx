@@ -76,7 +76,6 @@ import {
   type ProjectFilesPayload,
   type ReleaseUpdateInfo,
   type SyncTeXBox,
-  type SyncTeXIndex,
 } from "./types";
 
 const isTauriRuntime = () =>
@@ -145,10 +144,12 @@ export default function App() {
 
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
   const [isCompiling, setIsCompiling] = useState<boolean>(false);
-  const [pdfBase64, setPdfBase64] = useState<string | null>(null);
+  const [fastDraftMode, setFastDraftMode] = useState<boolean>(false);
+  const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
+  const [pdfRevision, setPdfRevision] = useState<number>(0);
+  const [hasSynctex, setHasSynctex] = useState<boolean>(false);
   const [diagnostics, setDiagnostics] = useState<LaTeXDiagnostic[]>([]);
   const [logOutput, setLogOutput] = useState<string>("");
-  const [synctex, setSynctex] = useState<SyncTeXIndex>({ boxes: [] });
   const [lastDurationMs, setLastDurationMs] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>("Ready");
 
@@ -187,6 +188,7 @@ export default function App() {
   const [highlightBox, setHighlightBox] = useState<SyncTeXBox | null>(null);
 
   const compileTimerRef = useRef<number | null>(null);
+  const compileReqIdRef = useRef<number>(0);
   const highlightTimerRef = useRef<number | null>(null);
   const lastBgFetchRef = useRef<number>(0);
 
@@ -242,11 +244,16 @@ export default function App() {
   }, []);
 
   const compileNow = useCallback(
-    async (textOverride?: string, bibOverride?: string) => {
+    async (
+      textOverride?: string,
+      bibOverride?: string,
+      forceFull = false
+    ) => {
       if (!isTauriRuntime()) {
         setStatusMessage("Browser preview mode — run inside Tauri to compile.");
         return;
       }
+      const reqId = ++compileReqIdRef.current;
       setIsCompiling(true);
       setStatusMessage("Compiling with Tectonic...");
       try {
@@ -254,15 +261,29 @@ export default function App() {
           source: textOverride ?? source,
           bibContent: bibOverride ?? bibContent,
           documentPath: currentFilePath,
+          forceFull,
+          draftMode: fastDraftMode,
         });
+        // Ignore superseded runs cancelled on the Rust side when typing rapidly
+        if (res.cancelled || reqId !== compileReqIdRef.current) {
+          return;
+        }
         setDiagnostics(res.diagnostics);
         setLogOutput(res.log_output);
         setLastDurationMs(res.duration_ms);
-        if (res.success && res.pdf_base64) {
-          setPdfBase64(res.pdf_base64);
-          setSynctex(res.synctex);
+        if (res.success && res.has_pdf) {
+          const rawPdfBuffer = await invoke<ArrayBuffer>("read_compiled_pdf");
+          if (reqId !== compileReqIdRef.current) return;
+          setPdfBytes(new Uint8Array(rawPdfBuffer));
+          setPdfRevision(res.pdf_revision);
+          setHasSynctex(res.has_synctex);
+          const modeTag = res.fast_pass
+            ? " (fast 1-pass)"
+            : fastDraftMode
+              ? " (draft)"
+              : "";
           setStatusMessage(
-            `Compiled cleanly in ${(res.duration_ms / 1000).toFixed(2)}s`
+            `Compiled cleanly in ${(res.duration_ms / 1000).toFixed(2)}s${modeTag}`
           );
         } else {
           setDrawerOpen(true);
@@ -272,14 +293,18 @@ export default function App() {
           );
         }
       } catch (err) {
-        setStatusMessage(
-          err instanceof Error ? err.message : "Compilation failed."
-        );
+        if (reqId === compileReqIdRef.current) {
+          setStatusMessage(
+            err instanceof Error ? err.message : "Compilation failed."
+          );
+        }
       } finally {
-        setIsCompiling(false);
+        if (reqId === compileReqIdRef.current) {
+          setIsCompiling(false);
+        }
       }
     },
-    [source, bibContent, currentFilePath]
+    [source, bibContent, currentFilePath, fastDraftMode]
   );
 
   // Initial startup checks: Tectonic engine, gh CLI, Custom Fonts, Release Update
@@ -288,7 +313,7 @@ export default function App() {
     void invoke<EngineInfo>("get_engine_info").then((info) => {
       setEngineInfo(info);
       if (info.available) {
-        void compileNow(STARTER_TEMPLATES[1].content, "");
+        void compileNow(STARTER_TEMPLATES[1].content, "", true);
       } else {
         setStatusMessage("Tectonic engine not found on PATH or bundled resources.");
       }
@@ -305,7 +330,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Debounced Auto-Compile
+  // Debounced Auto-Compile (550ms with Rust-side process cancellation & single-pass reuse)
   useEffect(() => {
     if (!autoCompile || !isTauriRuntime() || gitSyncStatus?.state === "conflict") {
       return;
@@ -314,14 +339,14 @@ export default function App() {
       window.clearTimeout(compileTimerRef.current);
     }
     compileTimerRef.current = window.setTimeout(() => {
-      void compileNow();
-    }, 900);
+      void compileNow(undefined, undefined, false);
+    }, 550);
     return () => {
       if (compileTimerRef.current) {
         window.clearTimeout(compileTimerRef.current);
       }
     };
-  }, [source, bibContent, autoCompile, compileNow, gitSyncStatus?.state]);
+  }, [source, bibContent, fastDraftMode, autoCompile, compileNow, gitSyncStatus?.state]);
 
   // GitHub Repository Actions
   const openRepoProject = useCallback(
@@ -409,7 +434,7 @@ export default function App() {
           project: activeProject,
           mainTex: source,
           bibContent,
-          compiledPdfBase64: pdfBase64,
+          compiledPdfBase64: null,
           customMessage: customMessage ?? null,
           pushImmediately: pushOverride ?? activeRepo.autoPushOnSave,
         });
@@ -434,7 +459,7 @@ export default function App() {
         setGitBusy(false);
       }
     },
-    [activeRepo, activeProject, source, bibContent, pdfBase64]
+    [activeRepo, activeProject, source, bibContent]
   );
 
   const handleSyncRepo = useCallback(async () => {
@@ -601,15 +626,15 @@ export default function App() {
   );
 
   const handleExportPdf = useCallback(async () => {
-    if (!isTauriRuntime() || !pdfBase64) return;
+    if (!isTauriRuntime() || !pdfBytes) return;
     const chosen = await save({
       defaultPath: "document.pdf",
       filters: [{ name: "PDF Document", extensions: ["pdf"] }],
     });
     if (!chosen) return;
-    await invoke("export_pdf_bytes", { path: chosen, pdfBase64 });
+    await invoke("export_compiled_pdf", { path: chosen });
     setStatusMessage(`Exported PDF to ${chosen}`);
-  }, [pdfBase64]);
+  }, [pdfBytes]);
 
   const handleImportFont = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -631,9 +656,8 @@ export default function App() {
 
   const handleForwardSync = useCallback(
     async (lineOverride?: number) => {
-      if (!isTauriRuntime() || synctex.boxes.length === 0) return;
+      if (!isTauriRuntime() || !hasSynctex) return;
       const box = await invoke<SyncTeXBox | null>("synctex_forward", {
-        index: synctex,
         line: lineOverride ?? cursorLine,
       });
       if (!box) return;
@@ -645,14 +669,13 @@ export default function App() {
         setHighlightBox(null);
       }, 2400);
     },
-    [synctex, cursorLine]
+    [hasSynctex, cursorLine]
   );
 
   const handleBackwardSync = useCallback(
     async (page: number, xPt: number, yPt: number) => {
-      if (!isTauriRuntime() || synctex.boxes.length === 0) return;
+      if (!isTauriRuntime() || !hasSynctex) return;
       const line = await invoke<number | null>("synctex_backward", {
-        index: synctex,
         page,
         x: xPt,
         y: yPt,
@@ -662,7 +685,7 @@ export default function App() {
         setStatusMessage(`SyncTeX: Jumped to line ${line}`);
       }
     },
-    [synctex, jumpToLine]
+    [hasSynctex, jumpToLine]
   );
 
   // Global cross-platform keyboard shortcuts
@@ -682,7 +705,7 @@ export default function App() {
         void handleOpenFile();
       } else if (key === "b") {
         e.preventDefault();
-        void compileNow();
+        void compileNow(undefined, undefined, true);
       } else if (key === "n" && e.shiftKey) {
         e.preventDefault();
         setActiveModal("wizard");
@@ -731,7 +754,7 @@ export default function App() {
           <div className="brand-pill">
             <span className="brand-mark">TeX</span>
             <span className="brand-name">LaTeXaP</span>
-            <span className="brand-ver">v0.3.6</span>
+            <span className="brand-ver">v0.3.7</span>
           </div>
 
           <button
@@ -826,7 +849,7 @@ export default function App() {
             type="button"
             className="tb-btn tb-btn-primary"
             disabled={isCompiling}
-            onClick={() => void compileNow()}
+            onClick={() => void compileNow(undefined, undefined, true)}
             title="Compile Now (Ctrl+B)"
           >
             <Play size={14} />
@@ -836,7 +859,7 @@ export default function App() {
           <button
             type="button"
             className="tb-btn"
-            disabled={synctex.boxes.length === 0}
+            disabled={!hasSynctex}
             onClick={() => void handleForwardSync()}
             title="Forward SyncTeX (Ctrl+Shift+J)"
           >
@@ -847,7 +870,7 @@ export default function App() {
           <button
             type="button"
             className="tb-btn"
-            disabled={!pdfBase64}
+            disabled={!pdfBytes}
             onClick={() => void handleExportPdf()}
             title="Export compiled PDF"
           >
@@ -1393,8 +1416,11 @@ export default function App() {
 
             <section className="preview-pane-wrap">
               <PdfPreview
-                pdfBase64={pdfBase64}
+                pdfBytes={pdfBytes}
+                pdfRevision={pdfRevision}
                 isCompiling={isCompiling}
+                fastDraftMode={fastDraftMode}
+                onToggleFastDraftMode={() => setFastDraftMode((v) => !v)}
                 highlightBox={highlightBox}
                 onBackwardSync={handleBackwardSync}
               />
