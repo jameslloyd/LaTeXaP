@@ -754,7 +754,7 @@ export default function App() {
           <div className="brand-pill">
             <span className="brand-mark">TeX</span>
             <span className="brand-name">LaTeXaP</span>
-            <span className="brand-ver">v0.3.7</span>
+            <span className="brand-ver">v0.3.8</span>
           </div>
 
           <button

@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import PDFKit
+import SwiftUI
 import Testing
 @testable import LaTeXaP
 
@@ -2544,5 +2546,92 @@ struct LaTeXaPTests {
         let third = await service.compile(source: structureEdit, parseSyncTeXImmediately: false)
         #expect(third.success)
         #expect(third.fastPass == false)
+    }
+
+    @Test @MainActor func pdfPreviewZoomControlsDisableAutoScalesAndApplyScaleFactor() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPZoomTests-\(UUID().uuidString)", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPZoomTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+
+        #expect(vm.pdfAutoScales == true)
+        #expect(vm.pdfZoomScale == 1.0)
+
+        let pdfDoc = PDFDocument()
+        pdfDoc.insert(PDFPage(), at: 0)
+        vm.pdfDocument = pdfDoc
+        vm.pdfRevision = 1
+
+        func makeContainer() -> PDFPreviewContainer {
+            PDFPreviewContainer(
+                pdfURL: nil,
+                pdfDocument: vm.pdfDocument,
+                pdfRevision: vm.pdfRevision,
+                forwardSyncBox: Binding(get: { vm.forwardSyncBox }, set: { vm.forwardSyncBox = $0 }),
+                zoomScale: Binding(get: { vm.pdfZoomScale }, set: { vm.pdfZoomScale = $0 }),
+                autoScales: Binding(get: { vm.pdfAutoScales }, set: { vm.pdfAutoScales = $0 }),
+                onBackwardSync: { _, _, _ in }
+            )
+        }
+
+        let hosting = NSHostingView(rootView: makeContainer())
+        hosting.frame = NSRect(x: 0, y: 0, width: 640, height: 800)
+        hosting.layoutSubtreeIfNeeded()
+
+        func findPDFView(in view: NSView) -> InteractivePDFView? {
+            if let pdf = view as? InteractivePDFView { return pdf }
+            for sub in view.subviews {
+                if let found = findPDFView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let pdfView = try #require(findPDFView(in: hosting))
+        #expect(pdfView.autoScales == true)
+
+        // Zoom In disables autoScales and increases scaleFactor on the underlying PDFView
+        let beforeZoomIn = vm.pdfZoomScale
+        vm.zoomInPDF()
+        #expect(vm.pdfAutoScales == false)
+        #expect(abs(vm.pdfZoomScale - (beforeZoomIn + DocumentViewModel.pdfZoomStep)) < 0.01)
+
+        hosting.rootView = makeContainer()
+        hosting.layoutSubtreeIfNeeded()
+        #expect(pdfView.autoScales == false)
+        #expect(abs(pdfView.scaleFactor - vm.pdfZoomScale) < 0.01)
+
+        // Zoom Out steps down and updates PDFView scaleFactor
+        vm.zoomOutPDF()
+        vm.zoomOutPDF()
+        hosting.rootView = makeContainer()
+        hosting.layoutSubtreeIfNeeded()
+        #expect(pdfView.autoScales == false)
+        #expect(abs(pdfView.scaleFactor - vm.pdfZoomScale) < 0.01)
+
+        // Reset Zoom to Fit re-enables autoScales on PDFView
+        vm.resetPDFZoomToFit()
+        #expect(vm.pdfAutoScales == true)
+        hosting.rootView = makeContainer()
+        hosting.layoutSubtreeIfNeeded()
+        #expect(pdfView.autoScales == true)
+
+        // Bounds clamping
+        for _ in 0..<40 { vm.zoomInPDF() }
+        #expect(vm.pdfZoomScale == DocumentViewModel.maxPDFZoomScale)
+        for _ in 0..<40 { vm.zoomOutPDF() }
+        #expect(vm.pdfZoomScale == DocumentViewModel.minPDFZoomScale)
     }
 }

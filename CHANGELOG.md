@@ -2,6 +2,18 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.3.8] — 2026-12-15
+
+### Fixed & Improved
+- **Live PDF Preview Zoom & Auto-Fit Synchronization (macOS)**:
+  - Fixed a bug in `PDFPreviewContainer` (`PDFPreviewView.swift`) where `PDFView.autoScales` remained permanently locked to `true`, preventing the top-right Zoom Out (`-`) and Zoom In (`+`) buttons from applying `PDFView.scaleFactor`.
+  - Added two-way scale and auto-fit synchronization via `.PDFViewScaleChanged` so initial Fit-to-Width scaling and native macOS trackpad pinch-to-zoom stay synced with `DocumentViewModel.pdfZoomScale`, and manual zoom levels (`25%`–`400%`) persist across live Tectonic rebuilds.
+  - Added a clickable live zoom percentage badge between the `-` and `+` buttons in the PDF preview header (click to reset back to Auto-Fit Width) along with **View → Zoom In PDF Preview (`⌥⌘+`)**, **Zoom Out PDF Preview (`⌥⌘-`)**, and **Zoom PDF Preview to Fit (`⌥⌘0`)** menu shortcuts.
+  - Added AppKit `PDFView` hosting unit tests (`pdfPreviewZoomControlsDisableAutoScalesAndApplyScaleFactor`) verifying `autoScales` toggling, `scaleFactor` updates, reset-to-fit, and zoom bounds clamping.
+- Bumped application version to `0.3.8` (Build `13`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.3.8-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.3.7] — 2026-12-14
 
 ### Added & Improved

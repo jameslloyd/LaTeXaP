@@ -1823,21 +1823,53 @@ public struct MainWorkspaceView: View {
 
                 Spacer(minLength: 4)
 
-                Button {
-                    viewModel.pdfZoomScale = max(0.5, viewModel.pdfZoomScale - 0.15)
-                } label: {
-                    Image(systemName: "minus.magnifyingglass")
-                }
-                .buttonStyle(.borderless)
-                .help("Zoom Out")
+                HStack(spacing: 4) {
+                    Button {
+                        viewModel.zoomOutPDF()
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale <= DocumentViewModel.minPDFZoomScale)
+                    .help("Zoom Out PDF Preview")
+                    .accessibilityLabel("Zoom Out PDF Preview")
 
-                Button {
-                    viewModel.pdfZoomScale = min(3.0, viewModel.pdfZoomScale + 0.15)
-                } label: {
-                    Image(systemName: "plus.magnifyingglass")
+                    Button {
+                        viewModel.resetPDFZoomToFit()
+                    } label: {
+                        Text("\(Int((viewModel.pdfZoomScale * 100).rounded()))%")
+                            .font(.system(size: 11, weight: viewModel.pdfAutoScales ? .medium : .semibold).monospacedDigit())
+                            .foregroundStyle(viewModel.pdfAutoScales ? .secondary : .primary)
+                            .frame(minWidth: 38, minHeight: 22)
+                            .padding(.horizontal, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(viewModel.pdfAutoScales ? Color.clear : Color.secondary.opacity(0.12))
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewModel.pdfAutoScales ? "Auto-Fit Width Active" : "Reset PDF Zoom to Fit Width")
+                    .accessibilityLabel("Reset PDF Zoom to Fit Width")
+                    .accessibilityValue("\(Int((viewModel.pdfZoomScale * 100).rounded())) percent")
+
+                    Button {
+                        viewModel.zoomInPDF()
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale >= DocumentViewModel.maxPDFZoomScale)
+                    .help("Zoom In PDF Preview")
+                    .accessibilityLabel("Zoom In PDF Preview")
                 }
-                .buttonStyle(.borderless)
-                .help("Zoom In")
+                .fixedSize()
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -1852,6 +1884,7 @@ public struct MainWorkspaceView: View {
                     pdfRevision: viewModel.pdfRevision,
                     forwardSyncBox: $viewModel.forwardSyncBox,
                     zoomScale: $viewModel.pdfZoomScale,
+                    autoScales: $viewModel.pdfAutoScales,
                     onBackwardSync: { page, xPt, yTopPt in
                         viewModel.handleBackwardSync(page: page, xPt: xPt, yTopPt: yTopPt)
                     }

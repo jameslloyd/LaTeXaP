@@ -18,11 +18,16 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
+    public static let minPDFZoomScale: CGFloat = 0.25
+    public static let maxPDFZoomScale: CGFloat = 4.0
+    public static let pdfZoomStep: CGFloat = 0.15
+
     @Published public var currentFileURL: URL?
     @Published public var cursorLine: Int = 1
     @Published public var jumpToLineRequest: Int?
     @Published public var forwardSyncBox: SyncTeXBox?
     @Published public var pdfZoomScale: CGFloat = 1.0
+    @Published public var pdfAutoScales: Bool = true
 
     @Published public var compilationState: CompilationState = .idle
     @Published public var diagnostics: [LaTeXDiagnostic] = []
@@ -656,6 +661,22 @@ public final class DocumentViewModel: ObservableObject {
         if let line = sync.backwardSearch(page: page, xPt: xPt, yTopPt: yTopPt) {
             jumpToLineRequest = line
         }
+    }
+
+    public func zoomInPDF() {
+        pdfAutoScales = false
+        let stepped = ((pdfZoomScale + Self.pdfZoomStep) * 100).rounded() / 100
+        pdfZoomScale = min(Self.maxPDFZoomScale, max(Self.minPDFZoomScale, stepped))
+    }
+
+    public func zoomOutPDF() {
+        pdfAutoScales = false
+        let stepped = ((pdfZoomScale - Self.pdfZoomStep) * 100).rounded() / 100
+        pdfZoomScale = max(Self.minPDFZoomScale, min(Self.maxPDFZoomScale, stepped))
+    }
+
+    public func resetPDFZoomToFit() {
+        pdfAutoScales = true
     }
 
     public func createNewBlankDocument() {

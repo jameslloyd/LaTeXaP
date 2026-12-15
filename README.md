@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.3.7</strong> (Build 12) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.3.8</strong> (Build 13) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 <p align="center">
@@ -63,6 +63,7 @@
    - **Bidirectional SyncTeX (`SyncTeXParser`)**:
      - **Backward Sync (PDF → Editor)**: **⌘-Click** (or double-click) anywhere in the rendered PDF preview to jump directly to the corresponding line in the `.tex` editor.
      - **Forward Sync (Editor → PDF)**: Click **Sync PDF** (`⇧⌘J`) or click an item in the Outline sidebar to scroll and highlight the corresponding region in the PDF.
+   - **Interactive PDF Zoom & Auto-Fit (`v0.3.8`)**: Zoom between `25%` and `400%` via the PDF header controls (`⌥⌘+` / `⌥⌘-`) or native trackpad pinch-to-zoom, view the live zoom percentage badge, and click the percentage badge (or press `⌥⌘0`) to snap back to Fit-to-Width—with manual zoom preserved across live Tectonic rebuilds.
 
 3. **Diagnostics, Full TeX Transcript & Context Suggestions Drawer**
    - **Diagnostics**: Structured parser extracts line-accurate LaTeX/Tectonic errors and warnings; click any diagnostic to jump to the offending line.

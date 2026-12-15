@@ -30,6 +30,7 @@ public struct PDFPreviewContainer: NSViewRepresentable {
     public let pdfRevision: Int
     @Binding public var forwardSyncBox: SyncTeXBox?
     @Binding public var zoomScale: CGFloat
+    @Binding public var autoScales: Bool
     public var onBackwardSync: (Int, Double, Double) -> Void
 
     public init(
@@ -38,6 +39,7 @@ public struct PDFPreviewContainer: NSViewRepresentable {
         pdfRevision: Int,
         forwardSyncBox: Binding<SyncTeXBox?>,
         zoomScale: Binding<CGFloat>,
+        autoScales: Binding<Bool> = .constant(false),
         onBackwardSync: @escaping (Int, Double, Double) -> Void
     ) {
         self.pdfURL = pdfURL
@@ -45,6 +47,7 @@ public struct PDFPreviewContainer: NSViewRepresentable {
         self.pdfRevision = pdfRevision
         self._forwardSyncBox = forwardSyncBox
         self._zoomScale = zoomScale
+        self._autoScales = autoScales
         self.onBackwardSync = onBackwardSync
     }
 
@@ -54,10 +57,20 @@ public struct PDFPreviewContainer: NSViewRepresentable {
 
     public func makeNSView(context: Context) -> InteractivePDFView {
         let pdfView = InteractivePDFView()
-        pdfView.autoScales = true
+        pdfView.minScaleFactor = DocumentViewModel.minPDFZoomScale
+        pdfView.maxScaleFactor = DocumentViewModel.maxPDFZoomScale
+        pdfView.autoScales = autoScales
+        if !autoScales {
+            pdfView.scaleFactor = min(
+                DocumentViewModel.maxPDFZoomScale,
+                max(DocumentViewModel.minPDFZoomScale, zoomScale)
+            )
+        }
         pdfView.displayMode = .singlePageContinuous
         pdfView.displaysPageBreaks = true
         pdfView.backgroundColor = NSColor.underPageBackgroundColor
+
+        context.coordinator.observeScaleChanges(of: pdfView)
 
         pdfView.onBackwardSyncClick = { pageNumber, pagePoint, pageHeight in
             // Convert bottom-left PDFKit pagePoint to top-left SyncTeX coordinates
@@ -76,7 +89,21 @@ public struct PDFPreviewContainer: NSViewRepresentable {
             onBackwardSync(pageNumber, xPt, yTopPt)
         }
 
-        if context.coordinator.lastLoadedRevision != pdfRevision, (pdfDocument != nil || pdfURL != nil) {
+        let coordinator = context.coordinator
+        coordinator.onPDFViewScaleChanged = { newScale, newAutoScales in
+            let clamped = min(
+                DocumentViewModel.maxPDFZoomScale,
+                max(DocumentViewModel.minPDFZoomScale, newScale)
+            )
+            if self.autoScales != newAutoScales {
+                self.autoScales = newAutoScales
+            }
+            if abs(self.zoomScale - clamped) > 0.005 {
+                self.zoomScale = clamped
+            }
+        }
+
+        if coordinator.lastLoadedRevision != pdfRevision, (pdfDocument != nil || pdfURL != nil) {
             // Preserve current scroll position & page across live rebuilds
             let previousPageIndex: Int? = {
                 guard let currentDoc = pdfView.document,
@@ -87,8 +114,19 @@ public struct PDFPreviewContainer: NSViewRepresentable {
 
             let resolvedDoc = pdfDocument ?? pdfURL.flatMap { PDFDocument(url: $0) }
             if let newDoc = resolvedDoc {
+                coordinator.isApplyingProgrammaticZoom = true
                 pdfView.document = newDoc
-                context.coordinator.lastLoadedRevision = pdfRevision
+                if autoScales {
+                    pdfView.autoScales = true
+                } else {
+                    pdfView.autoScales = false
+                    pdfView.scaleFactor = min(
+                        DocumentViewModel.maxPDFZoomScale,
+                        max(DocumentViewModel.minPDFZoomScale, zoomScale)
+                    )
+                }
+                coordinator.isApplyingProgrammaticZoom = false
+                coordinator.lastLoadedRevision = pdfRevision
 
                 if let prevIdx = previousPageIndex, prevIdx < newDoc.pageCount, let targetPage = newDoc.page(at: prevIdx) {
                     pdfView.go(to: targetPage)
@@ -98,11 +136,62 @@ public struct PDFPreviewContainer: NSViewRepresentable {
                     clipView.scroll(to: origin)
                     pdfView.enclosingScrollView?.reflectScrolledClipView(clipView)
                 }
+
+                if autoScales, pdfView.scaleFactor > 0, abs(pdfView.scaleFactor - zoomScale) > 0.005 {
+                    let capturedGen = coordinator.programmaticZoomGeneration
+                    DispatchQueue.main.async { [weak pdfView] in
+                        guard let pdfView,
+                              coordinator.programmaticZoomGeneration == capturedGen,
+                              pdfView.autoScales,
+                              pdfView.scaleFactor > 0 else { return }
+                        let clamped = min(
+                            DocumentViewModel.maxPDFZoomScale,
+                            max(DocumentViewModel.minPDFZoomScale, pdfView.scaleFactor)
+                        )
+                        if abs(self.zoomScale - clamped) > 0.005 {
+                            self.zoomScale = clamped
+                        }
+                    }
+                }
             }
         }
 
-        if abs(pdfView.scaleFactor - zoomScale) > 0.02 && !pdfView.autoScales {
-            pdfView.scaleFactor = zoomScale
+        if autoScales {
+            if !pdfView.autoScales {
+                coordinator.programmaticZoomGeneration &+= 1
+                coordinator.isApplyingProgrammaticZoom = true
+                pdfView.autoScales = true
+                coordinator.isApplyingProgrammaticZoom = false
+
+                let capturedGen = coordinator.programmaticZoomGeneration
+                DispatchQueue.main.async { [weak pdfView] in
+                    guard let pdfView,
+                          coordinator.programmaticZoomGeneration == capturedGen,
+                          pdfView.autoScales,
+                          pdfView.scaleFactor > 0 else { return }
+                    let clamped = min(
+                        DocumentViewModel.maxPDFZoomScale,
+                        max(DocumentViewModel.minPDFZoomScale, pdfView.scaleFactor)
+                    )
+                    if abs(self.zoomScale - clamped) > 0.005 {
+                        self.zoomScale = clamped
+                    }
+                }
+            }
+        } else {
+            let targetScale = min(
+                DocumentViewModel.maxPDFZoomScale,
+                max(DocumentViewModel.minPDFZoomScale, zoomScale)
+            )
+            if pdfView.autoScales || abs(pdfView.scaleFactor - targetScale) > 0.005 {
+                coordinator.programmaticZoomGeneration &+= 1
+                coordinator.isApplyingProgrammaticZoom = true
+                if pdfView.autoScales {
+                    pdfView.autoScales = false
+                }
+                pdfView.scaleFactor = targetScale
+                coordinator.isApplyingProgrammaticZoom = false
+            }
         }
 
         if let box = forwardSyncBox, let doc = pdfView.document {
@@ -150,5 +239,37 @@ public struct PDFPreviewContainer: NSViewRepresentable {
         var lastLoadedRevision: Int = -1
         var activeHighlightAnnotation: PDFAnnotation?
         weak var activeHighlightPage: PDFPage?
+        var isApplyingProgrammaticZoom: Bool = false
+        var programmaticZoomGeneration: Int = 0
+        var onPDFViewScaleChanged: ((CGFloat, Bool) -> Void)?
+        private var scaleObserver: NSObjectProtocol?
+
+        func observeScaleChanges(of pdfView: PDFView) {
+            if let existing = scaleObserver {
+                NotificationCenter.default.removeObserver(existing)
+            }
+            scaleObserver = NotificationCenter.default.addObserver(
+                forName: .PDFViewScaleChanged,
+                object: pdfView,
+                queue: .main
+            ) { [weak self, weak pdfView] _ in
+                guard let self, !self.isApplyingProgrammaticZoom else { return }
+                let capturedGen = self.programmaticZoomGeneration
+                DispatchQueue.main.async { [weak self, weak pdfView] in
+                    guard let self,
+                          let pdfView,
+                          !self.isApplyingProgrammaticZoom,
+                          self.programmaticZoomGeneration == capturedGen,
+                          pdfView.scaleFactor > 0 else { return }
+                    self.onPDFViewScaleChanged?(pdfView.scaleFactor, pdfView.autoScales)
+                }
+            }
+        }
+
+        deinit {
+            if let observer = scaleObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
     }
 }

@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.3.7"
-    static let build = "12"
+    static let version = "0.3.8"
+    static let build = "13"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -273,6 +273,23 @@ struct LaTeXaPApp: App {
                     viewModel.editorFontSize = max(10, viewModel.editorFontSize - 1)
                 }
                 .keyboardShortcut("-", modifiers: [.command])
+
+                Divider()
+
+                Button("Zoom In PDF Preview") {
+                    viewModel.zoomInPDF()
+                }
+                .keyboardShortcut("+", modifiers: [.command, .option])
+
+                Button("Zoom Out PDF Preview") {
+                    viewModel.zoomOutPDF()
+                }
+                .keyboardShortcut("-", modifiers: [.command, .option])
+
+                Button("Zoom PDF Preview to Fit") {
+                    viewModel.resetPDFZoomToFit()
+                }
+                .keyboardShortcut("0", modifiers: [.command, .option])
             }
 
             CommandMenu("GitHub") {
