@@ -1,3 +1,9 @@
+> **LaTeXaP Documentation**  
+> [**🏠 Main README**](README.md) · [📚 Docs Home](docs/README.md) · [⚡ Quick Start](docs/quick-start-guide.md) · [📖 How to Use](docs/how-to-use.md) · [🧩 Functions Reference](docs/features-and-functions-reference.md) · [⌨️ Shortcuts & LaTeX Guide](docs/keyboard-shortcuts-and-latex-guide.md) · [📝 Changelog](CHANGELOG.md)  
+> **Specs:** [Academic Arch](docs/academic-suite-architecture.md) · [Academic UX](docs/academic-suite-ux.md) · [Fonts Arch](docs/custom-fonts-architecture.md) · [Fonts UX](docs/custom-fonts-ux.md) · [GitHub Arch](docs/github-repo-storage-architecture.md) · [GitHub UX](docs/github-repo-storage-ux.md)
+
+---
+
 <p align="center">
   <img src="Resources/AppIcon-1024.png" width="136" alt="LaTeXaP Icon" />
 </p>
@@ -30,7 +36,9 @@
 <p align="center">
   <a href="#quick-install"><strong>⚡ Quick Install (macOS Terminal)</strong></a> •
   <a href="#windows-install"><strong>🪟 Windows Installer</strong></a> •
-  <a href="#key-features"><strong>Key Features</strong></a> •
+  <a href="docs/quick-start-guide.md"><strong>Quick Start Guide</strong></a> •
+  <a href="docs/how-to-use.md"><strong>How to Use</strong></a> •
+  <a href="docs/features-and-functions-reference.md"><strong>Functions Reference</strong></a> •
   <a href="CHANGELOG.md"><strong>Changelog</strong></a>
 </p>
 
@@ -95,7 +103,7 @@
    - Export compiled PDF documents (**Export PDF** / `⇧⌘E`) or self-contained submission packages (**Export Submission Bundle (.zip)** / `⌥⇧⌘E`).
    - Built-in **Release Auto-Updater** checks GitHub Releases for new versions and supports one-click download, extraction, and installation (with an optional automatic update toggle).
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes, [docs/github-repo-storage-architecture.md](docs/github-repo-storage-architecture.md) / [docs/github-repo-storage-ux.md](docs/github-repo-storage-ux.md) for v0.3.0 GitHub Multi-Project Storage, [docs/academic-suite-architecture.md](docs/academic-suite-architecture.md) / [docs/academic-suite-ux.md](docs/academic-suite-ux.md) for the v0.2.0 Academic Suite design, and [docs/custom-fonts-architecture.md](docs/custom-fonts-architecture.md) / [docs/custom-fonts-ux.md](docs/custom-fonts-ux.md) for custom font architecture.
+See the **[Documentation Hub](docs/README.md)**, **[Quick Start Guide](docs/quick-start-guide.md)**, **[How to Use LaTeXaP](docs/how-to-use.md)**, **[Functions & Features Reference](docs/features-and-functions-reference.md)**, **[Keyboard Shortcuts & LaTeX Guide](docs/keyboard-shortcuts-and-latex-guide.md)**, and **[CHANGELOG.md](CHANGELOG.md)**—along with engineering & UX specifications for [GitHub Multi-Project Storage](docs/github-repo-storage-architecture.md) ([UX](docs/github-repo-storage-ux.md)), the [Academic Paper Authoring Suite](docs/academic-suite-architecture.md) ([UX](docs/academic-suite-ux.md)), and [Custom Fonts](docs/custom-fonts-architecture.md) ([UX](docs/custom-fonts-ux.md)).
 
 ---
 

@@ -1,3 +1,9 @@
+> **LaTeXaP Documentation**  
+> [🏠 Main README](../README.md) · [📚 Docs Home](README.md) · [⚡ Quick Start](quick-start-guide.md) · [📖 How to Use](how-to-use.md) · [🧩 Functions Reference](features-and-functions-reference.md) · [⌨️ Shortcuts & LaTeX Guide](keyboard-shortcuts-and-latex-guide.md) · [📝 Changelog](../CHANGELOG.md)  
+> **Specs:** [Academic Arch](academic-suite-architecture.md) · [Academic UX](academic-suite-ux.md) · [Fonts Arch](custom-fonts-architecture.md) · [Fonts UX](custom-fonts-ux.md) · [GitHub Arch](github-repo-storage-architecture.md) · [**GitHub UX**](github-repo-storage-ux.md)
+
+---
+
 # GitHub Repository Multi-Project Storage — UX & Accessibility Plan
 
 > **Scope:** Design & UX specification for connecting a GitHub repository as multi-project storage in **LaTeXaP**, including project switching, quick vs. custom commit-on-save flows, commit history/restore, and sync/conflict handling.  

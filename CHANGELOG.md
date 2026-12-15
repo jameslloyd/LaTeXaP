@@ -1,3 +1,9 @@
+> **LaTeXaP Documentation**  
+> [🏠 Main README](README.md) · [📚 Docs Home](docs/README.md) · [⚡ Quick Start](docs/quick-start-guide.md) · [📖 How to Use](docs/how-to-use.md) · [🧩 Functions Reference](docs/features-and-functions-reference.md) · [⌨️ Shortcuts & LaTeX Guide](docs/keyboard-shortcuts-and-latex-guide.md) · [**📝 Changelog**](CHANGELOG.md)  
+> **Specs:** [Academic Arch](docs/academic-suite-architecture.md) · [Academic UX](docs/academic-suite-ux.md) · [Fonts Arch](docs/custom-fonts-architecture.md) · [Fonts UX](docs/custom-fonts-ux.md) · [GitHub Arch](docs/github-repo-storage-architecture.md) · [GitHub UX](docs/github-repo-storage-ux.md)
+
+---
+
 # Changelog
 
 All notable changes to **LaTeXaP** are documented in this file.
