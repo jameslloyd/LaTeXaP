@@ -2634,4 +2634,86 @@ struct LaTeXaPTests {
         for _ in 0..<40 { vm.zoomOutPDF() }
         #expect(vm.pdfZoomScale == DocumentViewModel.minPDFZoomScale)
     }
+
+    @Test @MainActor func includePDFsInCommitsStagesNonDraftPDFAndReadsBinaryHistorySnapshot() async throws {
+        // 4-part dotted version comparison for v0.3.8.1
+        #expect(UpdateCheckerService.isVersion("0.3.8.1", newerThan: "0.3.8") == true)
+        #expect(UpdateCheckerService.isVersion("0.3.8", newerThan: "0.3.8.1") == false)
+        #expect(UpdateCheckerService.isVersion("0.3.9", newerThan: "0.3.8.1") == true)
+
+        guard let gitBin = GitRepositoryService.locateGitBinary() else { return }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPPDFCommit-\(UUID().uuidString)", isDirectory: true)
+        let bareRemote = tempRoot.appendingPathComponent("remote.git", isDirectory: true)
+        let reposRoot = tempRoot.appendingPathComponent("Repos", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        let tempFigs = tempRoot.appendingPathComponent("TempFigures", isDirectory: true)
+        for d in [bareRemote, reposRoot, fontsDir, tempFigs] {
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        let suiteName = "LaTeXaPPDFCommit.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: gitBin)
+        p.currentDirectoryURL = bareRemote
+        p.arguments = ["init", "--bare", "-b", "main"]
+        try p.run()
+        p.waitUntilExit()
+        #expect(p.terminationStatus == 0)
+
+        let gitService = GitRepositoryService(
+            repositoriesRootDirectory: reposRoot,
+            credentialStore: InMemoryGitCredentialStore(),
+            allowLocalTestBareRemotes: true
+        )
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            tempFiguresDirectory: tempFigs,
+            compileOnInit: false,
+            gitRepositoryService: gitService,
+            gitCredentialStore: InMemoryGitCredentialStore()
+        )
+        // Pause auto-compile and turn ON fastDraftMode to verify ⌘S still compiles a non-draft PDF
+        vm.autoCompileEnabled = false
+        vm.fastDraftModeEnabled = true
+
+        await vm.connectGitHubRepository(
+            remoteURL: bareRemote.path,
+            branch: "main",
+            authMethod: .sshKey,
+            token: nil,
+            autoPushOnSave: true,
+            includePDFsInCommits: true
+        )
+        await vm.createProjectInActiveRepo(
+            displayName: "PDF Sync Paper",
+            template: LaTeXCatalog.blankTemplate
+        )
+
+        vm.sourceText = """
+        \\documentclass{article}
+        \\begin{document}
+        Hello committed PDF snapshot!
+        \\end{document}
+        """
+        await vm.saveAndCommitCurrentProject()
+
+        let activeProject = try #require(vm.activeProject)
+        let latestCommit = try #require(vm.projectCommitHistory.first)
+        let pdfRelPath = "\(activeProject.relativePath)/main.pdf"
+        #expect(latestCommit.changedFiles.contains(pdfRelPath))
+
+        let committedPDFData = try #require(await vm.previewFileDataAtCommit(latestCommit, relativeFilePath: pdfRelPath))
+        #expect(!committedPDFData.isEmpty)
+        let parsedPDF = try #require(PDFDocument(data: committedPDFData))
+        #expect(parsedPDF.pageCount == 1)
+    }
 }

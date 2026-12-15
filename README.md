@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.3.8</strong> (Build 13) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.3.8.1</strong> (Build 14) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 <p align="center">
@@ -82,7 +82,7 @@
    - **Multi-Project Layout (`projects/<slug>/`)**: Organize multiple independent papers, lab reports, and theses inside one repository—each isolated in `projects/<slug>/` with its own `main.tex`, `references.bib`, `figures/`, and `project.json`, coordinated by `.latexap-workspace.json` and a LaTeX `.gitignore` (with optional **"Include compiled PDFs in commits"** and auto-discovery/import of existing `.tex` files).
    - **Quick Save & Commit (`⌘S`) & Custom Commit Popover (`⌥⌘S`)**: `⌘S` saves your project files and creates a scoped Git commit using the automatic timestamped message `Update <Project Name> — YYYY-MM-DD HH:mm` (auto-pushing in the background when enabled, or queuing cleanly offline). Press **`⌥⌘S`** (**Save & Commit with Message...**) to inspect changed files, customize the commit message with quick prefixes, and choose whether to push immediately.
    - **Automatic Background Sync & Direct-Repo Safety (`v0.3.4`)**: Periodically fetches remote refs on launch, every 90 seconds, and on app focus—automatically fast-forwarding when your working tree is clean, or showing a non-intrusive **Remote Updates** banner with one-click **Pull & Sync** when you have unsaved edits or local commits. Unsaved edits are preserved via `--autostash` during manual sync, and clean rebases during save-and-push automatically reload merged remote edits into the editor.
-   - **Per-Project Commit History & Version Restore (`⌥⌘H`)**: Browse commits scoped to the active project, preview historical file snapshots or diffs, and restore any prior version via a safe forward commit that keeps full history intact.
+   - **Per-Project Commit History & Version Restore (`⌥⌘H`)**: Browse commits scoped to the active project, preview historical `.tex`/`.bib` snapshots, rendered `main.pdf` snapshots (`v0.3.8.1`), or diffs, and restore any prior version via a safe forward commit that keeps full history intact.
    - **Guided Conflict Recovery**: Pauses compilation on merge conflicts and lets you resolve per-file or keep both versions (`Keep Both Copies`, `Keep My Local Version`, or `Use GitHub Version`).
 
 6. **Custom Fonts & Editor Typography (`v0.1.2`)**

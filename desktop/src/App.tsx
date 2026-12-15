@@ -429,6 +429,26 @@ export default function App() {
       if (!activeRepo || !activeProject) return;
       setGitBusy(true);
       try {
+        if (
+          activeRepo.includePdfsInCommits &&
+          isTauriRuntime() &&
+          (isDirty || !pdfBytes || fastDraftMode)
+        ) {
+          setStatusMessage("Compiling fresh PDF for commit...");
+          const compileRes = await invoke<CompileResult>("compile_latex", {
+            source,
+            bibContent,
+            documentPath: currentFilePath,
+            forceFull: false,
+            draftMode: false,
+          });
+          if (compileRes.success && compileRes.has_pdf) {
+            const rawPdfBuffer = await invoke<ArrayBuffer>("read_compiled_pdf");
+            setPdfBytes(new Uint8Array(rawPdfBuffer));
+            setPdfRevision(compileRes.pdf_revision);
+            setHasSynctex(compileRes.has_synctex);
+          }
+        }
         const res = await invoke<CommitSyncResponse>("git_save_and_commit", {
           connection: activeRepo,
           project: activeProject,
@@ -459,7 +479,16 @@ export default function App() {
         setGitBusy(false);
       }
     },
-    [activeRepo, activeProject, source, bibContent]
+    [
+      activeRepo,
+      activeProject,
+      source,
+      bibContent,
+      isDirty,
+      pdfBytes,
+      fastDraftMode,
+      currentFilePath,
+    ]
   );
 
   const handleSyncRepo = useCallback(async () => {
@@ -754,7 +783,7 @@ export default function App() {
           <div className="brand-pill">
             <span className="brand-mark">TeX</span>
             <span className="brand-name">LaTeXaP</span>
-            <span className="brand-ver">v0.3.8</span>
+            <span className="brand-ver">v0.3.8.1</span>
           </div>
 
           <button
@@ -1035,6 +1064,29 @@ export default function App() {
                         )}
                       </div>
                     </div>
+
+                    <label
+                      className="checkbox-row"
+                      style={{ fontSize: "11.5px", padding: "2px 4px" }}
+                      title="When enabled, Save & Commit (Ctrl+S) compiles and commits projects/<slug>/main.pdf alongside main.tex"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={activeRepo.includePdfsInCommits}
+                        onChange={(e) => {
+                          const updated: GitRepoConnection = {
+                            ...activeRepo,
+                            includePdfsInCommits: e.target.checked,
+                          };
+                          setActiveRepo(updated);
+                          localStorage.setItem(
+                            REPO_STORAGE_KEY,
+                            JSON.stringify(updated)
+                          );
+                        }}
+                      />
+                      <span>Include compiled PDF (main.pdf) in commits</span>
+                    </label>
 
                     <div className="inline-add-row">
                       <input

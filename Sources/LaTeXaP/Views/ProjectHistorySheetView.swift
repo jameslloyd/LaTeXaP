@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import SwiftUI
 
 private enum HistoryPreviewMode: String, CaseIterable, Identifiable {
@@ -20,8 +21,31 @@ private final class ProjectHistoryUIState: ObservableObject {
     @Published var previewMode: HistoryPreviewMode = .fileContent
     @Published var selectedFileRelativePath: String = ""
     @Published var previewText: String = ""
+    @Published var previewPDFDocument: PDFDocument? = nil
+    @Published var previewBinarySize: Int? = nil
     @Published var isLoadingPreview: Bool = false
     @Published var showRestoreConfirm: Bool = false
+}
+
+private struct HistoryPDFSnapshotView: NSViewRepresentable {
+    let document: PDFDocument
+
+    func makeNSView(context: Context) -> PDFView {
+        let pdfView = PDFView()
+        pdfView.autoScales = true
+        pdfView.displayMode = .singlePageContinuous
+        pdfView.displaysPageBreaks = true
+        pdfView.backgroundColor = NSColor.underPageBackgroundColor
+        pdfView.document = document
+        return pdfView
+    }
+
+    func updateNSView(_ pdfView: PDFView, context: Context) {
+        if pdfView.document !== document {
+            pdfView.document = document
+            pdfView.autoScales = true
+        }
+    }
 }
 
 public struct ProjectHistorySheetView: View {
@@ -45,6 +69,13 @@ public struct ProjectHistorySheetView: View {
             "\(project.relativePath)/\(project.mainTexFile)",
             "\(project.relativePath)/\(project.bibFile)"
         ]
+        if viewModel.activeRepo?.includePDFsInCommits == true {
+            let pdfLeaf = ((project.mainTexFile as NSString).deletingPathExtension) + ".pdf"
+            let pdfRel = "\(project.relativePath)/\(pdfLeaf)"
+            if !paths.contains(pdfRel) {
+                paths.append(pdfRel)
+            }
+        }
         if let commit = selectedCommit {
             for rel in commit.changedFiles where !paths.contains(rel) {
                 paths.append(rel)
@@ -361,6 +392,29 @@ public struct ProjectHistorySheetView: View {
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if uiState.previewMode == .fileContent, let pdfDoc = uiState.previewPDFDocument {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.richtext.fill")
+                                .foregroundStyle(.red)
+                            Text("Committed PDF Snapshot • \(pdfDoc.pageCount) \(pdfDoc.pageCount == 1 ? "page" : "pages")")
+                                .font(.caption.weight(.semibold))
+                            if let bytes = uiState.previewBinarySize {
+                                Text("(\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color(NSColor.controlBackgroundColor))
+
+                        Divider()
+
+                        HistoryPDFSnapshotView(document: pdfDoc)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } else if uiState.previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ContentUnavailableView(
                         uiState.previewMode == .diff ? "No Diff Available" : "File Not Present in Commit",
@@ -451,12 +505,16 @@ public struct ProjectHistorySheetView: View {
     private func refreshPreview() async {
         guard let commit = selectedCommit else {
             uiState.previewText = ""
+            uiState.previewPDFDocument = nil
+            uiState.previewBinarySize = nil
             return
         }
         uiState.isLoadingPreview = true
         defer { uiState.isLoadingPreview = false }
 
         if uiState.previewMode == .diff {
+            uiState.previewPDFDocument = nil
+            uiState.previewBinarySize = nil
             uiState.previewText = await viewModel.previewDiffAtCommit(commit)
         } else {
             let fallbackPath: String = {
@@ -466,7 +524,22 @@ public struct ProjectHistorySheetView: View {
                 return commit.changedFiles.first ?? "main.tex"
             }()
             let targetPath = uiState.selectedFileRelativePath.isEmpty ? fallbackPath : uiState.selectedFileRelativePath
-            uiState.previewText = (await viewModel.previewFileAtCommit(commit, relativeFilePath: targetPath)) ?? ""
+            if targetPath.lowercased().hasSuffix(".pdf") {
+                uiState.previewText = ""
+                if let data = await viewModel.previewFileDataAtCommit(commit, relativeFilePath: targetPath),
+                   !data.isEmpty,
+                   let pdfDoc = PDFDocument(data: data) {
+                    uiState.previewPDFDocument = pdfDoc
+                    uiState.previewBinarySize = data.count
+                } else {
+                    uiState.previewPDFDocument = nil
+                    uiState.previewBinarySize = nil
+                }
+            } else {
+                uiState.previewPDFDocument = nil
+                uiState.previewBinarySize = nil
+                uiState.previewText = (await viewModel.previewFileAtCommit(commit, relativeFilePath: targetPath)) ?? ""
+            }
         }
     }
 }

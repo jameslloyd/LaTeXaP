@@ -2,6 +2,17 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.3.8.1] — 2026-12-15
+
+### Fixed & Improved
+- **Include Compiled PDFs (`main.pdf`) in GitHub Commits & Binary Commit History Preview**:
+  - Added a direct **"Include compiled PDF (`main.pdf`) in commits"** checkbox inside the connected GitHub repository sidebar card on both macOS (`MainWorkspaceView.swift`) and Tauri desktop (`desktop/src/App.tsx`), and collapsed the secondary *"Connect or Create Another Repository"* form in `GitHubWorkspaceSetupSheetView.swift` when a repository is already connected so its setup toggles cannot be confused with active repository preferences.
+  - Hardened `ensureProjectPDFStagedIfNeeded` / `copyBuiltPDFAlongsideTexFile` (`DocumentViewModel.swift`) and `handleSaveAndCommitProject` (`desktop/src/App.tsx`) to always compile a fresh, non-draft (`ignoreDraftMode: true`) PDF on Save & Commit (`⌘S` / `Ctrl+S`) even when Auto-Compile is paused, Fast Draft Mode is active, or temporary build artifacts were cleaned up, and automatically commit the initial PDF when importing an existing `.tex` file into a project.
+  - Fixed a bug in **Project Commit History (`⌥⌘H`)** (`ProjectHistorySheetView.swift` & `GitRepositoryService.fileDataAtCommit`) where selecting `main.pdf` under **File Snapshot** attempted UTF-8 string decoding on binary PDF bytes and falsely displayed *"File Not Present in Commit"*; `main.pdf` snapshots now render directly in an embedded `PDFKit` preview with page count and file size metadata.
+- Bumped application version to `0.3.8.1` (Build `14`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, desktop UI, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.3.8.1-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.3.8] — 2026-12-15
 
 ### Fixed & Improved

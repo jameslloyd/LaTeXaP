@@ -2444,6 +2444,26 @@ public struct MainWorkspaceView: View {
                     .help("New Project in Repository")
                     .accessibilityLabel("New project in repository")
                 }
+
+                Toggle(
+                    "Include compiled PDF (main.pdf) in commits",
+                    isOn: Binding(
+                        get: { repo.includePDFsInCommits },
+                        set: { newVal in
+                            Task {
+                                await viewModel.updateActiveRepoSettings(
+                                    autoPushOnSave: repo.autoPushOnSave,
+                                    includePDFsInCommits: newVal
+                                )
+                            }
+                        }
+                    )
+                )
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .help("When enabled, ⌘S compiles and commits projects/<slug>/main.pdf alongside main.tex")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)

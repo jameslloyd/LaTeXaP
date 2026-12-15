@@ -996,6 +996,26 @@ public actor GitRepositoryService {
         return res.stdout
     }
 
+    public func fileDataAtCommit(
+        in repoURL: URL,
+        commitSHA: String,
+        relativeFilePath: String
+    ) async throws -> Data {
+        guard let validSHA = GitHubWorkspaceValidator.validatedCommitSHA(commitSHA) else {
+            throw GitStorageError.securityViolation("Invalid commit SHA '\(commitSHA)'.")
+        }
+        guard let validRel = AcademicSanitizer.validatedRelativeAssetPath(relativeFilePath) else {
+            throw GitStorageError.securityViolation("Invalid relative file path '\(relativeFilePath)'.")
+        }
+        let res = try await runGitRaw(
+            arguments: ["show", "\(validSHA):\(validRel)"],
+            in: repoURL,
+            authMethod: .sshKey,
+            token: nil
+        )
+        return res.stdoutData
+    }
+
     public func commitDiff(
         in repoURL: URL,
         commitSHA: String,

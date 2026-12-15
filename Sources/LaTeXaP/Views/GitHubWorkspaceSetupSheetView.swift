@@ -33,6 +33,7 @@ private final class GitHubWorkspaceSetupUIState: ObservableObject {
     // Create New Repository fields
     @Published var newRepoName: String = ""
     @Published var newRepoDescription: String = ""
+    @Published var showAddAnotherRepoForm: Bool = false
     @Published var newRepoIsPrivate: Bool = true
     @Published var newRepoBranch: String = "main"
 
@@ -69,7 +70,18 @@ public struct GitHubWorkspaceSetupSheetView: View {
                         looseTeXDiscoverySection(repo: repo)
                     }
 
-                    setupNewRepoSection
+                    if viewModel.connectedRepos.isEmpty {
+                        setupNewRepoSection
+                    } else {
+                        DisclosureGroup(
+                            "Connect or Create Another Repository",
+                            isExpanded: $uiState.showAddAnotherRepoForm
+                        ) {
+                            setupNewRepoSection
+                                .padding(.top, 8)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
                 }
                 .padding(18)
             }

@@ -236,6 +236,8 @@ public final class DocumentViewModel: ObservableObject {
     private var lastSavedBibContent: String = ""
     private var lastCompiledSourceText: String?
     private var lastCompiledBibContent: String?
+    private var lastCompiledDraftMode: Bool = false
+    private var latestCompiledPDFData: Data?
     private var backgroundSyncTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
     private var lastBackgroundFetchAt: Date?
@@ -558,13 +560,13 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
-    public func compileNow(forceFull: Bool = false) async {
+    public func compileNow(forceFull: Bool = false, ignoreDraftMode: Bool = false) async {
         debounceTask?.cancel()
         compilationState = .compiling(status: "Running Tectonic (LaTeX3 + SyncTeX)...")
 
         let codeSnapshot = sourceText
         let bibSnapshot = managedBibContent
-        let draftSnapshot = fastDraftModeEnabled
+        let draftSnapshot = ignoreDraftMode ? false : fastDraftModeEnabled
         let docDir = currentFileURL?.deletingLastPathComponent()
         var additionalTextFiles: [String: String] = [:]
         let trimmedBib = bibSnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -595,12 +597,15 @@ public final class DocumentViewModel: ObservableObject {
 
         if result.success, let url = result.pdfURL {
             // Instantiate PDFDocument once from pre-read Data instead of twice from disk
-            let loadedDoc = result.pdfData.flatMap { PDFDocument(data: $0) } ?? PDFDocument(url: url)
+            let resolvedPDFBytes = result.pdfData ?? (try? Data(contentsOf: url))
+            let loadedDoc = resolvedPDFBytes.flatMap { PDFDocument(data: $0) } ?? PDFDocument(url: url)
             pdfURL = url
             pdfDocument = loadedDoc
             pdfRevision += 1
             lastCompiledSourceText = codeSnapshot
             lastCompiledBibContent = bibSnapshot
+            lastCompiledDraftMode = draftSnapshot
+            latestCompiledPDFData = resolvedPDFBytes
             syncCompiledPDFToActiveProjectIfNeeded()
             latestSyncTeXURL = result.synctexURL
             synctexData = result.synctexData
@@ -2103,6 +2108,12 @@ public final class DocumentViewModel: ObservableObject {
             repoProjects = outcome.manifest.projects
             gitSyncState = outcome.syncState
             await openProjectFromActiveRepo(outcome.project)
+            if repo.includePDFsInCommits {
+                await saveAndCommitCurrentProject(
+                    customMessage: "Compile PDF for \(outcome.project.displayName)",
+                    pushImmediately: repo.autoPushOnSave
+                )
+            }
             await loadProjectCommitHistory()
             repoStatusMessage = "Imported '\(relativeTeXPath)' into project '\(outcome.project.displayName)'."
         } catch {
@@ -2527,6 +2538,16 @@ public final class DocumentViewModel: ObservableObject {
         )
     }
 
+    public func previewFileDataAtCommit(_ commit: GitCommitRecord, relativeFilePath: String) async -> Data? {
+        guard let repo = activeRepo else { return nil }
+        guard let repoURL = try? await gitRepositoryService.localRepositoryURL(for: repo) else { return nil }
+        return try? await gitRepositoryService.fileDataAtCommit(
+            in: repoURL,
+            commitSHA: commit.id,
+            relativeFilePath: relativeFilePath
+        )
+    }
+
     public func previewDiffAtCommit(_ commit: GitCommitRecord) async -> String {
         guard let repo = activeRepo, let project = activeProject else { return "" }
         guard let repoURL = try? await gitRepositoryService.localRepositoryURL(for: repo) else { return "" }
@@ -2609,21 +2630,32 @@ public final class DocumentViewModel: ObservableObject {
     private func ensureProjectPDFStagedIfNeeded(mainTexURL: URL, repo: GitHubRepoConnection) async {
         guard repo.includePDFsInCommits else { return }
         let fm = FileManager.default
+        let hasBuiltPDF = (pdfURL.map { fm.fileExists(atPath: $0.path) } ?? false) || (latestCompiledPDFData != nil)
         let isPDFCurrent = (lastCompiledSourceText == sourceText) &&
             (lastCompiledBibContent == managedBibContent) &&
-            (pdfURL.map { fm.fileExists(atPath: $0.path) } ?? false)
+            !lastCompiledDraftMode &&
+            hasBuiltPDF
         if !isPDFCurrent {
-            await compileNow()
+            await compileNow(forceFull: false, ignoreDraftMode: true)
         }
         copyBuiltPDFAlongsideTexFile(mainTexURL)
     }
 
     private func copyBuiltPDFAlongsideTexFile(_ mainTexURL: URL) {
         let fm = FileManager.default
-        guard let builtPDF = pdfURL,
-              builtPDF.isFileURL,
-              !Self.isSymbolicLinkPath(builtPDF),
-              fm.fileExists(atPath: builtPDF.path) else {
+        let resolvedData: Data? = {
+            if let builtPDF = pdfURL,
+               builtPDF.isFileURL,
+               !Self.isSymbolicLinkPath(builtPDF),
+               fm.fileExists(atPath: builtPDF.path),
+               let diskData = try? Data(contentsOf: builtPDF) {
+                return diskData
+            }
+            return latestCompiledPDFData
+        }()
+        guard let pdfData = resolvedData,
+              !pdfData.isEmpty,
+              Int64(pdfData.count) <= GitHubWorkspaceValidator.maxGitHubTrackedFileBytes else {
             return
         }
         let targetPDFURL = mainTexURL.deletingPathExtension().appendingPathExtension("pdf").standardizedFileURL
@@ -2633,10 +2665,7 @@ public final class DocumentViewModel: ObservableObject {
               !Self.isSymbolicLinkPath(targetPDFURL) else {
             return
         }
-        if let pdfData = try? Data(contentsOf: builtPDF),
-           Int64(pdfData.count) <= GitHubWorkspaceValidator.maxGitHubTrackedFileBytes {
-            try? pdfData.write(to: targetPDFURL, options: .atomic)
-        }
+        try? pdfData.write(to: targetPDFURL, options: .atomic)
     }
 
     private func restoreActiveRepoOnLaunch(_ repo: GitHubRepoConnection) async {
