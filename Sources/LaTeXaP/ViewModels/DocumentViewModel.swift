@@ -2262,9 +2262,14 @@ public final class DocumentViewModel: ObservableObject {
                 repoStatusMessage = "Refused to save to unsafe or symlinked project path."
                 return
             }
+            let hadBufferEdits = hasUnsavedBufferEdits
             currentFileURL = paths.mainURL
             persistDocumentAndAssets(to: paths.mainURL, bibURL: paths.bibURL)
-            await ensureProjectPDFStagedIfNeeded(mainTexURL: paths.mainURL, repo: repo)
+            let targetPDFURL = paths.mainURL.deletingPathExtension().appendingPathExtension("pdf").standardizedFileURL
+            let hasOtherChanges = !((try? await gitRepositoryService.changedFiles(in: repoURL, projectRelativePath: project.relativePath)) ?? []).isEmpty
+            if hadBufferEdits || hasOtherChanges || !FileManager.default.fileExists(atPath: targetPDFURL.path) {
+                await ensureProjectPDFStagedIfNeeded(mainTexURL: paths.mainURL, repo: repo)
+            }
 
             let defaultMsg = GitHubWorkspaceValidator.defaultCommitMessage(projectName: project.displayName)
             let chosenMsg = (customMessage?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? defaultMsg
@@ -2347,9 +2352,14 @@ public final class DocumentViewModel: ObservableObject {
                 repoStatusMessage = "Refused to stage unsafe or symlinked project path."
                 return
             }
+            let hadBufferEdits = hasUnsavedBufferEdits
             currentFileURL = paths.mainURL
             persistDocumentAndAssets(to: paths.mainURL, bibURL: paths.bibURL)
-            await ensureProjectPDFStagedIfNeeded(mainTexURL: paths.mainURL, repo: repo)
+            let targetPDFURL = paths.mainURL.deletingPathExtension().appendingPathExtension("pdf").standardizedFileURL
+            let hasOtherChanges = !((try? await gitRepositoryService.changedFiles(in: repoURL, projectRelativePath: project.relativePath)) ?? []).isEmpty
+            if hadBufferEdits || hasOtherChanges || !FileManager.default.fileExists(atPath: targetPDFURL.path) {
+                await ensureProjectPDFStagedIfNeeded(mainTexURL: paths.mainURL, repo: repo)
+            }
             pendingProjectChanges = try await gitRepositoryService.changedFiles(in: repoURL, projectRelativePath: project.relativePath)
             commitMessageDraft = GitHubWorkspaceValidator.defaultCommitMessage(projectName: project.displayName)
             commitPushImmediately = repo.autoPushOnSave
@@ -2622,6 +2632,10 @@ public final class DocumentViewModel: ObservableObject {
               repo.includePDFsInCommits,
               activeProject != nil,
               let mainTexURL = currentFileURL else {
+            return
+        }
+        let targetPDFURL = mainTexURL.deletingPathExtension().appendingPathExtension("pdf").standardizedFileURL
+        guard hasUnsavedBufferEdits || !FileManager.default.fileExists(atPath: targetPDFURL.path) else {
             return
         }
         copyBuiltPDFAlongsideTexFile(mainTexURL)

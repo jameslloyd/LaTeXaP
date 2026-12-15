@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
-import { Gauge, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import type { SyncTeXBox } from "../types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -13,7 +12,7 @@ interface PdfPreviewProps {
   pdfRevision: number;
   isCompiling: boolean;
   fastDraftMode: boolean;
-  onToggleFastDraftMode: () => void;
+  zoom: number;
   highlightBox: SyncTeXBox | null;
   onBackwardSync: (page: number, xPt: number, yPt: number) => void;
 }
@@ -40,12 +39,11 @@ export function PdfPreview({
   pdfRevision,
   isCompiling,
   fastDraftMode,
-  onToggleFastDraftMode,
+  zoom,
   highlightBox,
   onBackwardSync,
 }: PdfPreviewProps) {
-  const [zoom, setZoom] = useState(1.15);
-  const [rasterZoom, setRasterZoom] = useState(1.15);
+  const [rasterZoom, setRasterZoom] = useState(zoom);
   const [pages, setPages] = useState<RenderedPageMeta[]>([]);
   const [visiblePages, setVisiblePages] = useState<Set<number>>(
     () => new Set([1, 2])
@@ -357,52 +355,15 @@ export function PdfPreview({
           {pages.length > 0
             ? `(${pages.length} ${pages.length === 1 ? "page" : "pages"})`
             : ""}
+          {fastDraftMode ? " • DRAFT" : ""}
         </span>
         <div className="pane-actions">
-          <button
-            type="button"
-            className={`icon-btn ${fastDraftMode ? "tb-btn-active-green" : ""}`}
-            title="Fast Draft Mode: passes [draft] to skip heavy image/figure rendering while typing"
-            onClick={onToggleFastDraftMode}
-          >
-            <Gauge size={13} />
-            <span>Draft</span>
-          </button>
           <span
             className="hint-chip"
             title="Hold Ctrl (Windows) or Cmd (macOS) and click any line in the PDF to jump to source"
           >
             Ctrl+Click = SyncTeX
           </span>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Zoom out"
-            onClick={() =>
-              setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))
-            }
-          >
-            <ZoomOut size={14} />
-          </button>
-          <span className="zoom-label">{Math.round(zoom * 100)}%</span>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Zoom in"
-            onClick={() =>
-              setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))
-            }
-          >
-            <ZoomIn size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Reset zoom"
-            onClick={() => setZoom(1.15)}
-          >
-            <RotateCcw size={14} />
-          </button>
         </div>
       </div>
 

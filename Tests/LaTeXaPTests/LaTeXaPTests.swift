@@ -2715,5 +2715,72 @@ struct LaTeXaPTests {
         #expect(!committedPDFData.isEmpty)
         let parsedPDF = try #require(PDFDocument(data: committedPDFData))
         #expect(parsedPDF.pageCount == 1)
+
+        // Passive recompile + Save & Sync with zero edits must NOT create a spurious PDF-timestamp commit
+        let commitCountBeforeNoOp = vm.projectCommitHistory.count
+        await vm.compileNow(forceFull: true)
+        await vm.saveAndCommitCurrentProject()
+        #expect(vm.projectCommitHistory.count == commitCountBeforeNoOp)
+    }
+
+    @Test @MainActor func officeRibbonToolbarTabsAndCollapsibleLayout() throws {
+        #expect(WorkspaceRibbonTab.allCases.map(\.rawValue) == [
+            "Home", "Insert", "Design", "Review & GitHub", "View"
+        ])
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPRibbonTests-\(UUID().uuidString)", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPRibbonTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+
+        var activeTab: WorkspaceRibbonTab = .home
+        var collapsed = false
+        var fontPopover = false
+        var budgetPopover = false
+
+        for tab in WorkspaceRibbonTab.allCases {
+            activeTab = tab
+            let ribbon = RibbonToolbarView(
+                viewModel: vm,
+                selectedTab: Binding(get: { activeTab }, set: { activeTab = $0 }),
+                isCollapsed: Binding(get: { collapsed }, set: { collapsed = $0 }),
+                showEditorFontPopover: Binding(get: { fontPopover }, set: { fontPopover = $0 }),
+                showPaperBudgetPopover: Binding(get: { budgetPopover }, set: { budgetPopover = $0 }),
+                onOpenPaperWizard: {},
+                onExportSubmissionBundle: {}
+            )
+            let hosting = NSHostingView(rootView: ribbon)
+            hosting.frame = NSRect(x: 0, y: 0, width: 1200, height: 110)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.fittingSize.height > 60)
+        }
+
+        collapsed = true
+        let collapsedRibbon = RibbonToolbarView(
+            viewModel: vm,
+            selectedTab: Binding(get: { activeTab }, set: { activeTab = $0 }),
+            isCollapsed: Binding(get: { collapsed }, set: { collapsed = $0 }),
+            showEditorFontPopover: Binding(get: { fontPopover }, set: { fontPopover = $0 }),
+            showPaperBudgetPopover: Binding(get: { budgetPopover }, set: { budgetPopover = $0 }),
+            onOpenPaperWizard: {},
+            onExportSubmissionBundle: {}
+        )
+        let collapsedHosting = NSHostingView(rootView: collapsedRibbon)
+        collapsedHosting.frame = NSRect(x: 0, y: 0, width: 1200, height: 40)
+        collapsedHosting.layoutSubtreeIfNeeded()
+        #expect(collapsedHosting.fittingSize.height < 45)
     }
 }

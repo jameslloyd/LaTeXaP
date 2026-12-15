@@ -1,6 +1,6 @@
 [package]
 name = "latexap-desktop"
-version = "0.3.8"
+version = "0.4.0"
 description = "LaTeXaP — Modern Cross-Platform LaTeX3 Studio"
 authors = ["LaTeXaP Contributors"]
 edition = "2021"

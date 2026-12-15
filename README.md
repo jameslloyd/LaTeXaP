@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.3.8.1</strong> (Build 14) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.4.0</strong> (Build 15) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 <p align="center">
@@ -56,7 +56,8 @@
    - Uses an embedded **Tectonic** engine (`XeTeX` + `LaTeX3` programming layer) with debounced live compilation, persistent `.aux`/`.bbl` reuse, automatic single-pass `--only-cached --pass tex --reruns 0` prose rebuilds, and a line-preserving **Fast Draft** toggle.
    - Zero TeX Live setup required: Tectonic automatically fetches and caches any missing CTAN packages (`siunitx`, `mathtools`, `tikz`, `booktabs`, `cleveref`, `pythonhighlight`, etc.) on demand.
 
-2. **Split-Pane Native Editor & PDF Preview**
+2. **Microsoft Office–Style Collapsible Ribbon Bar, Split-Pane Editor & PDF Preview (`v0.4.0`)**
+   - **5-Tab Collapsible Ribbon Bar (`RibbonToolbarView`)**: Organizes workspace actions into **Home** (*File*, *Typeset*, *Quick Insert*), **Insert** (*Mathematics & Data*, *Media & Citations*, *Structure & LaTeX3*), **Design** (*Document Typography*, *Editor Appearance*), **Review & GitHub** (*Proofing & Quality*, *GitHub Version Control*), and **View** (*Workspace Panels*, *Editor Buffer*, *PDF Preview Zoom*)—eliminating duplicate controls across pane headers, sidebar cards, and toolbars, with a classic bottom-right Office status-bar zoom stepper.
    - **Syntax-Highlighted Editor (`NSTextView`)**: Custom highlighting for `expl3` namespaces (`\module_func:Npn`, `\l_tmpa_tl`, `\ExplSyntaxOn`, `\NewDocumentCommand`, `\keys_define:nn`), standard LaTeX commands, environments, inline math, macro tokens (`#1`, `##1`), and comments.
    - **Real-Time Line Auto-Completion**: Floating completion popup + inline ghost text for `expl3`/`xparse` commands, full `\begin{...}...\end{...}` environment expansion, `\usepackage{...}` catalog completion, and dynamic indexing of user-defined macros in the current document.
    - **Line Number & Diagnostic Gutter**: Displays line numbers, active cursor row, and inline red/amber markers for compilation errors and warnings.

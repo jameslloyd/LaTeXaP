@@ -24,6 +24,8 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 
 @MainActor
 private final class MainWorkspaceUIState: ObservableObject {
+    @Published var selectedRibbonTab: WorkspaceRibbonTab = .home
+    @Published var isRibbonCollapsed: Bool = false
     @Published var showEditorFontPopover: Bool = false
     @Published var isSidebarFontDropTargeted: Bool = false
     @Published var showPaperBudgetPopover: Bool = false
@@ -101,6 +103,22 @@ public struct MainWorkspaceView: View {
                 .navigationSplitViewColumnWidth(min: 230, ideal: 265, max: 340)
         } detail: {
             VStack(spacing: 0) {
+                RibbonToolbarView(
+                    viewModel: viewModel,
+                    selectedTab: $uiState.selectedRibbonTab,
+                    isCollapsed: $uiState.isRibbonCollapsed,
+                    showEditorFontPopover: $uiState.showEditorFontPopover,
+                    showPaperBudgetPopover: $uiState.showPaperBudgetPopover,
+                    onOpenPaperWizard: {
+                        uiState.wizardInitialTemplateId = nil
+                        viewModel.showPaperWizardSheet = true
+                    },
+                    onExportSubmissionBundle: {
+                        triggerSubmissionExportFlow()
+                    }
+                )
+                Divider()
+
                 if viewModel.isInGitConflictState {
                     gitConflictBanner
                     Divider()
@@ -133,112 +151,46 @@ public struct MainWorkspaceView: View {
                 statusBar
             }
         }
+        .onChange(of: viewModel.showCitationPickerPopover) { _, isShowing in
+            if isShowing,
+               uiState.isRibbonCollapsed || (uiState.selectedRibbonTab != .home && uiState.selectedRibbonTab != .insert) {
+                uiState.selectedRibbonTab = .home
+                uiState.isRibbonCollapsed = false
+            }
+        }
+        .onChange(of: viewModel.showCommitMessagePopover) { _, isShowing in
+            if isShowing, uiState.isRibbonCollapsed || uiState.selectedRibbonTab != .review {
+                uiState.selectedRibbonTab = .review
+                uiState.isRibbonCollapsed = false
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
-                Menu {
-                    Button {
-                        viewModel.createNewBlankDocument()
-                    } label: {
-                        Label("New Blank Document", systemImage: "doc")
-                    }
-
-                    Button {
-                        uiState.wizardInitialTemplateId = nil
-                        viewModel.showPaperWizardSheet = true
-                    } label: {
-                        Label("New Academic Paper Wizard...", systemImage: "wand.and.stars")
-                    }
-
-                    Divider()
-
-                    Menu("New from Starter Template") {
-                        ForEach(LaTeXCatalog.templates) { template in
-                            Button(template.name) {
-                                viewModel.loadTemplate(template)
-                            }
-                        }
-                    }
-                } label: {
-                    Label("New", systemImage: "doc.badge.plus")
-                } primaryAction: {
-                    viewModel.createNewBlankDocument()
-                }
-                .help("Create a new minimal blank LaTeX document (⌘N) or choose a starter template")
-                .accessibilityLabel("New Document")
-
-                Button {
-                    viewModel.openTexFile()
-                } label: {
-                    Label("Open .tex", systemImage: "folder")
-                }
-                .help("Open an existing LaTeX document (⌘O)")
-
                 Button {
                     viewModel.saveDocument()
                 } label: {
-                    Label("Save", systemImage: "square.and.arrow.down")
+                    Image(systemName: "square.and.arrow.down")
                 }
                 .help(
                     viewModel.activeRepo != nil && viewModel.activeProject != nil
-                        ? "Save & Commit current project to GitHub (⌘S)"
-                        : "Save current .tex source file (⌘S)"
+                        ? "Quick Save & Commit to GitHub (⌘S)"
+                        : "Quick Save .tex file (⌘S)"
                 )
-
-                if viewModel.activeRepo != nil, viewModel.activeProject != nil {
-                    Button {
-                        Task { await viewModel.prepareCustomCommitPopover() }
-                    } label: {
-                        Label("Commit...", systemImage: "arrow.triangle.branch")
-                    }
-                    .focused($isCommitToolbarFocused)
-                    .popover(isPresented: $viewModel.showCommitMessagePopover, arrowEdge: .bottom) {
-                        CommitSavePopoverView(viewModel: viewModel)
-                    }
-                    .help("Save & Commit with a custom commit message (⌥⌘S)")
-                    .accessibilityLabel("Commit with message")
-                    .accessibilityHint("Opens popover to enter a commit message and choose whether to push to GitHub")
-
-                    Button {
-                        Task { await viewModel.syncActiveRepository() }
-                    } label: {
-                        if viewModel.gitSyncState.isBusy {
-                            HStack(spacing: 4) {
-                                ProgressView().controlSize(.small)
-                                Text("Syncing")
-                            }
-                        } else {
-                            Label("Sync", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-                    .disabled(viewModel.gitSyncState.isBusy)
-                    .help("Pull remote updates and push local commits to GitHub")
-                    .accessibilityLabel("Sync with GitHub")
-                }
-            }
-
-            ToolbarItemGroup(placement: .principal) {
-                compilationBadge
-
-                autoCompileToolbarButton
+                .accessibilityLabel("Quick Save")
 
                 Button {
                     Task { await viewModel.compileNow(forceFull: true) }
                 } label: {
-                    Label("Compile", systemImage: "play.fill")
+                    Image(systemName: "play.fill")
                 }
                 .keyboardShortcut("b", modifiers: [.command])
-                .help("Run Tectonic LaTeX3 compilation now (⌘B)")
-
-                Button {
-                    viewModel.triggerForwardSync()
-                } label: {
-                    Label("Sync PDF", systemImage: "arrow.left.and.right.square")
-                }
-                .keyboardShortcut("j", modifiers: [.command, .shift])
-                .help("Forward SyncTeX: Jump to PDF location for current editor line (⇧⌘J)")
+                .help("Quick Compile with Tectonic (⌘B)")
+                .accessibilityLabel("Quick Compile")
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
+                compilationBadge
+
                 if viewModel.isInstallingUpdate {
                     HStack(spacing: 5) {
                         ProgressView().controlSize(.small)
@@ -277,89 +229,8 @@ public struct MainWorkspaceView: View {
                     } primaryAction: {
                         viewModel.installAvailableUpdate()
                     }
-                    .help("LaTeXaP \(update.tagName) is available — click to install & relaunch, or open menu for auto-update options")
+                    .help("LaTeXaP \(update.tagName) is available — click to install & relaunch")
                 }
-
-                Button {
-                    viewModel.showVisualToolsSheet = true
-                } label: {
-                    Label("Math & Tables", systemImage: "function")
-                }
-                .focused($isVisualToolsToolbarFocused)
-                .help("Open Visual Math Palette, Matrix Builder, Table Editor & Chart Builder")
-
-                Button {
-                    viewModel.showCitationPickerPopover.toggle()
-                } label: {
-                    Label("Cite", systemImage: "quote.bubble")
-                }
-                .focused($isCiteToolbarFocused)
-                .popover(isPresented: $viewModel.showCitationPickerPopover, arrowEdge: .bottom) {
-                    CitationPickerPopoverView(viewModel: viewModel)
-                }
-                .help("Open Quick Citation Picker (⇧⌘K)")
-                .accessibilityLabel("Cite")
-                .accessibilityHint("Opens the Quick Citation Picker popover")
-
-                Button {
-                    viewModel.showFontManagerSheet = true
-                } label: {
-                    Label("Fonts", systemImage: "textformat")
-                }
-                .focused($isFontsToolbarFocused)
-                .help("Open Font Manager to add, preview, and apply custom or system fonts (⇧⌘F)")
-                .accessibilityLabel("Fonts")
-                .accessibilityHint("Opens the Font Manager sheet")
-
-                Button {
-                    viewModel.pendingDroppedFigureURL = nil
-                    viewModel.showFigureAssistantSheet = true
-                } label: {
-                    Label("Insert Figure", systemImage: "photo.badge.plus")
-                }
-                .focused($isFigureToolbarFocused)
-                .help("Open Figure Assistant to insert single or side-by-side figures (or drag-and-drop into the editor)")
-                .accessibilityLabel("Insert Figure")
-                .accessibilityHint("Opens the Figure Assistant sheet")
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        viewModel.showConsoleDrawer.toggle()
-                    }
-                } label: {
-                    Label("Diagnostics", systemImage: "exclamationmark.triangle")
-                }
-                .help("Toggle Live Diagnostics, Pre-Flight & TeX Log Drawer")
-
-                Menu {
-                    Button {
-                        viewModel.exportPDF()
-                    } label: {
-                        Label("Export PDF...", systemImage: "doc.richtext")
-                    }
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
-
-                    Button {
-                        triggerSubmissionExportFlow()
-                    } label: {
-                        Label("Export Submission Bundle (.zip)...", systemImage: "archivebox")
-                    }
-                    .keyboardShortcut("e", modifiers: [.command, .shift, .option])
-                } label: {
-                    if viewModel.isExportingSubmissionBundle {
-                        HStack(spacing: 5) {
-                            ProgressView().controlSize(.small)
-                            Text("Exporting...")
-                        }
-                    } else {
-                        Label("Export", systemImage: "arrow.up.doc.fill")
-                    }
-                } primaryAction: {
-                    viewModel.exportPDF()
-                }
-                .help("Export PDF (⇧⌘E) or Submission Bundle .zip (⌥⇧⌘E)")
-                .accessibilityLabel("Export")
-                .accessibilityHint("Exports PDF or packages a clean submission zip bundle")
             }
         }
         .sheet(isPresented: $viewModel.showVisualToolsSheet, onDismiss: {
@@ -1600,17 +1471,7 @@ public struct MainWorkspaceView: View {
                     .help("Edit bibliography file (\(bibFileName))")
                     .accessibilityLabel("Edit \(bibFileName)")
 
-                    if isEditingBib {
-                        Button {
-                            viewModel.openNewBibEntrySheet()
-                        } label: {
-                            Label("Add Entry", systemImage: "plus")
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .controlSize(.mini)
-                        .buttonStyle(.bordered)
-                        .help("Add a structured BibTeX entry via form")
-                    } else if !viewModel.rubricTargets.studentModeHideExpl3 {
+                    if !viewModel.rubricTargets.studentModeHideExpl3 && !isEditingBib {
                         Text("• LaTeX3")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -1621,60 +1482,26 @@ public struct MainWorkspaceView: View {
 
                 Spacer(minLength: 6)
 
-                Toggle(isOn: $viewModel.proseSpellCheckEnabled) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "textformat.abc")
-                        Text("Spellcheck")
-                            .lineLimit(1)
-                        if viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty {
-                            Text("\(viewModel.spellingIssues.count)")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Color.orange.opacity(0.2))
-                                .foregroundStyle(.orange)
-                                .clipShape(Capsule())
+                if viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty {
+                    Button {
+                        uiState.selectedRibbonTab = .review
+                        uiState.isRibbonCollapsed = false
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "textformat.abc")
+                                .font(.system(size: 10))
+                            Text("\(viewModel.spellingIssues.count) spelling")
+                                .font(.system(size: 10, weight: .medium))
                         }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.16))
+                        .foregroundStyle(.orange)
+                        .clipShape(Capsule())
                     }
-                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.plain)
+                    .help("Prose spelling suggestions available — right-click underlined words or manage in Review tab")
                 }
-                .toggleStyle(.button)
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .fixedSize()
-                .help("Toggle LaTeX-Aware Prose Spellcheck (⌥⌘;)")
-                .accessibilityLabel("Prose Spellcheck")
-                .accessibilityValue(
-                    viewModel.proseSpellCheckEnabled
-                    ? "On, \(viewModel.spellingIssues.count) issues"
-                    : "Off"
-                )
-                .accessibilityHint("Checks prose spelling while ignoring TeX commands and math")
-
-                Button {
-                    uiState.showEditorFontPopover.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "textformat.size")
-                        Text(viewModel.editorFontName.isEmpty ? "System Mono" : viewModel.editorFontName)
-                            .lineLimit(1)
-                        Text("\(String(format: "%.0f", viewModel.editorFontSize))pt")
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: 10.5, weight: .medium))
-                }
-                .buttonStyle(.borderless)
-                .fixedSize()
-                .popover(isPresented: $uiState.showEditorFontPopover, arrowEdge: .bottom) {
-                    EditorFontPopoverView(viewModel: viewModel)
-                }
-                .help("Configure code editor font family, size, and theme")
-                .accessibilityLabel("Editor Font")
-                .accessibilityValue("\(viewModel.editorFontName.isEmpty ? "System Monospaced" : viewModel.editorFontName), \(String(format: "%.1f", viewModel.editorFontSize)) points")
-                .accessibilityHint("Opens popover to select editor font family, size, and theme")
-
-                editorThemeSegmentedControl
 
                 Text("Ln \(viewModel.cursorLine)")
                     .font(.system(size: 11, design: .monospaced))
@@ -1683,7 +1510,7 @@ public struct MainWorkspaceView: View {
                     .fixedSize()
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5)
             .background(Color(NSColor.windowBackgroundColor))
 
             Divider()
@@ -1726,153 +1553,35 @@ public struct MainWorkspaceView: View {
 
     private var pdfPreviewPane: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: "doc.richtext")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 Text("Live PDF Preview")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize()
 
-                Button {
-                    viewModel.autoCompileEnabled.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(viewModel.autoCompileEnabled ? Color.green : Color.secondary.opacity(0.45))
-                            .frame(width: 6, height: 6)
-                        Image(systemName: viewModel.autoCompileEnabled ? "bolt.fill" : "bolt.slash")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(viewModel.autoCompileEnabled ? Color.green : Color.secondary)
-                        Text(viewModel.autoCompileEnabled ? "Auto-Compile Active" : "Auto-Compile Paused")
-                            .lineLimit(1)
-                            .foregroundStyle(viewModel.autoCompileEnabled ? Color.primary : Color.secondary)
-                    }
-                    .font(.system(size: 10.5, weight: viewModel.autoCompileEnabled ? .semibold : .medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        viewModel.autoCompileEnabled
-                            ? Color.green.opacity(0.16)
-                            : Color.secondary.opacity(0.10)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                viewModel.autoCompileEnabled
-                                    ? Color.green.opacity(0.60)
-                                    : Color.secondary.opacity(0.22),
-                                lineWidth: 1
-                            )
-                    )
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
+                if viewModel.fastDraftModeEnabled {
+                    Text("DRAFT")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.orange.opacity(0.18))
+                        .foregroundStyle(.orange)
+                        .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(
-                    viewModel.autoCompileEnabled
-                        ? "Automatically compile PDF as you type is ACTIVE — click to pause"
-                        : "Automatically compile PDF as you type is PAUSED — click to enable"
-                )
-                .accessibilityLabel("Automatically compile PDF as you type")
-                .accessibilityValue(viewModel.autoCompileEnabled ? "Active" : "Paused")
-
-                Button {
-                    viewModel.fastDraftModeEnabled.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "gauge.with.dots.needle.67percent")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(viewModel.fastDraftModeEnabled ? Color.orange : Color.secondary)
-                        Text("Draft")
-                            .lineLimit(1)
-                            .foregroundStyle(viewModel.fastDraftModeEnabled ? Color.primary : Color.secondary)
-                    }
-                    .font(.system(size: 10.5, weight: viewModel.fastDraftModeEnabled ? .semibold : .medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        viewModel.fastDraftModeEnabled
-                            ? Color.orange.opacity(0.16)
-                            : Color.secondary.opacity(0.10)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                viewModel.fastDraftModeEnabled
-                                    ? Color.orange.opacity(0.60)
-                                    : Color.secondary.opacity(0.22),
-                                lineWidth: 1
-                            )
-                    )
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help("Fast Draft Mode: passes [draft] to skip heavy image/figure rendering while typing")
-                .accessibilityLabel("Fast Draft Mode")
-                .accessibilityValue(viewModel.fastDraftModeEnabled ? "Active" : "Off")
-
-                Text("(⌘-Click in PDF to jump to source line)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .layoutPriority(-1)
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 4) {
-                    Button {
-                        viewModel.zoomOutPDF()
-                    } label: {
-                        Image(systemName: "minus.magnifyingglass")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 24, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale <= DocumentViewModel.minPDFZoomScale)
-                    .help("Zoom Out PDF Preview")
-                    .accessibilityLabel("Zoom Out PDF Preview")
-
-                    Button {
-                        viewModel.resetPDFZoomToFit()
-                    } label: {
-                        Text("\(Int((viewModel.pdfZoomScale * 100).rounded()))%")
-                            .font(.system(size: 11, weight: viewModel.pdfAutoScales ? .medium : .semibold).monospacedDigit())
-                            .foregroundStyle(viewModel.pdfAutoScales ? .secondary : .primary)
-                            .frame(minWidth: 38, minHeight: 22)
-                            .padding(.horizontal, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(viewModel.pdfAutoScales ? Color.clear : Color.secondary.opacity(0.12))
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(viewModel.pdfAutoScales ? "Auto-Fit Width Active" : "Reset PDF Zoom to Fit Width")
-                    .accessibilityLabel("Reset PDF Zoom to Fit Width")
-                    .accessibilityValue("\(Int((viewModel.pdfZoomScale * 100).rounded())) percent")
-
-                    Button {
-                        viewModel.zoomInPDF()
-                    } label: {
-                        Image(systemName: "plus.magnifyingglass")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 24, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale >= DocumentViewModel.maxPDFZoomScale)
-                    .help("Zoom In PDF Preview")
-                    .accessibilityLabel("Zoom In PDF Preview")
-                }
-                .fixedSize()
+                Text("⌘-Click in PDF to jump to source")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(-1)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
             .background(Color(NSColor.windowBackgroundColor))
 
             Divider()
@@ -1906,122 +1615,6 @@ public struct MainWorkspaceView: View {
     }
 
     // MARK: - Badges & Status Bar
-
-    private var autoCompileToolbarButton: some View {
-        Button {
-            viewModel.autoCompileEnabled.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(viewModel.autoCompileEnabled ? Color.green : Color.secondary.opacity(0.45))
-                    .frame(width: 7, height: 7)
-                Image(systemName: viewModel.autoCompileEnabled ? "bolt.fill" : "bolt.slash")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(viewModel.autoCompileEnabled ? Color.green : Color.secondary)
-                Text(viewModel.autoCompileEnabled ? "Auto-Compile: ON" : "Auto-Compile: OFF")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(viewModel.autoCompileEnabled ? Color.primary : Color.secondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule()
-                    .fill(
-                        viewModel.autoCompileEnabled
-                            ? Color.green.opacity(0.18)
-                            : Color.secondary.opacity(0.10)
-                    )
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        viewModel.autoCompileEnabled
-                            ? Color.green.opacity(0.65)
-                            : Color.secondary.opacity(0.25),
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help(
-            viewModel.autoCompileEnabled
-                ? "Automatically compile PDF as you type (ACTIVE — click to pause live compilation)"
-                : "Automatically compile PDF as you type (OFF — click to enable live compilation)"
-        )
-        .accessibilityLabel("Automatically compile PDF as you type")
-        .accessibilityValue(viewModel.autoCompileEnabled ? "Active" : "Off")
-    }
-
-    private var editorThemeSegmentedControl: some View {
-        Menu {
-            Section("Light Themes") {
-                ForEach(EditorTheme.lightThemes) { theme in
-                    Button {
-                        viewModel.editorTheme = theme
-                    } label: {
-                        HStack {
-                            Label(theme.displayName, systemImage: theme.iconName)
-                            if viewModel.editorTheme == theme {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
-
-            Section("Dark Themes") {
-                ForEach(EditorTheme.darkThemes) { theme in
-                    Button {
-                        viewModel.editorTheme = theme
-                    } label: {
-                        HStack {
-                            Label(theme.displayName, systemImage: theme.iconName)
-                            if viewModel.editorTheme == theme {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            let palette = EditorColorPalette.palette(for: viewModel.editorTheme)
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(Color(nsColor: palette.editorBackground))
-                    .frame(width: 10, height: 10)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color(nsColor: palette.expl3CommandColor), lineWidth: 1.5)
-                    )
-                Image(systemName: viewModel.editorTheme.iconName)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(viewModel.editorTheme.isLight ? Color.orange : Color.cyan)
-                Text(viewModel.editorTheme.displayName)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(
-                Capsule()
-                    .fill(Color.secondary.opacity(0.12))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.secondary.opacity(0.24), lineWidth: 1)
-            )
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Select Code Editor Theme (\(viewModel.editorTheme.displayName))")
-        .accessibilityLabel("Code editor theme")
-        .accessibilityValue(viewModel.editorTheme.displayName)
-        .accessibilityHint("Opens menu to choose from light and dark code editor themes")
-    }
 
     @ViewBuilder
     private var compilationBadge: some View {
@@ -2126,64 +1719,25 @@ public struct MainWorkspaceView: View {
 
             Spacer()
 
-            if viewModel.activeRepo != nil, viewModel.activeProject != nil {
-                let syncMeta = syncStatusVisual(for: viewModel.gitSyncState)
-                Button {
-                    viewModel.showProjectHistorySheet = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: syncMeta.icon)
-                            .foregroundStyle(syncMeta.color)
-                        Text(viewModel.lastCommitSummary ?? syncMeta.title)
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(syncMeta.color.opacity(0.10))
-                    .clipShape(Capsule())
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: budgetDisplay.icon)
+                        .foregroundStyle(budgetDisplay.color)
+                    Text(budgetDisplay.label)
+                        .foregroundStyle(budgetDisplay.isWarning ? budgetDisplay.color : .secondary)
                 }
-                .buttonStyle(.plain)
-                .help("Open Project Commit History & Version Restore (⌥⌘H)")
-                .accessibilityLabel("GitHub sync status: \(syncMeta.title)")
-                .accessibilityHint("Opens Project Commit History")
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    uiState.showPaperBudgetPopover.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: budgetDisplay.icon)
-                            .foregroundStyle(budgetDisplay.color)
-                        Text(budgetDisplay.label)
-                            .foregroundStyle(budgetDisplay.isWarning ? budgetDisplay.color : .primary)
-                    }
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(budgetDisplay.color.opacity(budgetDisplay.isWarning ? 0.14 : 0.08))
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .focused($isBudgetPillFocused)
-                .popover(isPresented: $uiState.showPaperBudgetPopover, arrowEdge: .top) {
-                    RubricTargetsPopoverView(viewModel: viewModel)
-                }
-                .help("View detailed paper word counts, abstract budget, and rubric targets")
-                .accessibilityLabel("Word and page budget")
-                .accessibilityValue(budgetDisplay.accessibilityValue)
-                .accessibilityHint("Opens paper breakdown and rubric target settings")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .help(budgetDisplay.accessibilityValue)
 
                 Text("•")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quaternary)
                 Text("\(viewModel.documentStats.mathCount) math")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
 
                 if !viewModel.rubricTargets.studentModeHideExpl3 {
                     Text("•")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.quaternary)
                     Text("\(viewModel.documentStats.expl3SymbolCount) expl3")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -2193,12 +1747,51 @@ public struct MainWorkspaceView: View {
             Text("|")
                 .foregroundStyle(.quaternary)
 
-            Text("Engine: Tectonic (XeTeX + LaTeX3 + SyncTeX)")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+            // Microsoft Office–style bottom-right Zoom controls
+            HStack(spacing: 3) {
+                Button {
+                    viewModel.zoomOutPDF()
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 20, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale <= DocumentViewModel.minPDFZoomScale)
+                .help("Zoom Out PDF Preview (⌥⌘-)")
+                .accessibilityLabel("Zoom Out PDF Preview")
+
+                Button {
+                    viewModel.resetPDFZoomToFit()
+                } label: {
+                    Text("\(Int((viewModel.pdfZoomScale * 100).rounded()))%")
+                        .font(.system(size: 11, weight: viewModel.pdfAutoScales ? .regular : .semibold).monospacedDigit())
+                        .foregroundStyle(viewModel.pdfAutoScales ? .secondary : .primary)
+                        .frame(minWidth: 38, minHeight: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(viewModel.pdfAutoScales ? "Auto-Fit Width Active" : "Click to Reset PDF Zoom to Fit Width (⌥⌘0)")
+                .accessibilityLabel("Reset PDF Zoom to Fit Width")
+
+                Button {
+                    viewModel.zoomInPDF()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 20, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale >= DocumentViewModel.maxPDFZoomScale)
+                .help("Zoom In PDF Preview (⌥⌘+)")
+                .accessibilityLabel("Zoom In PDF Preview")
+            }
+            .fixedSize()
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .background(Color(NSColor.windowBackgroundColor))
     }
 
@@ -2281,14 +1874,17 @@ public struct MainWorkspaceView: View {
             let syncVisual = syncStatusVisual(for: viewModel.gitSyncState)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Image(systemName: "externaldrive.badge.icloud")
+                    Image(systemName: syncVisual.icon)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(syncVisual.color)
+                        .help("GitHub sync status: \(syncVisual.title)")
                         .accessibilityHidden(true)
 
                     Text(repo.fullName)
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
+
+                    Spacer()
 
                     Text(repo.branch)
                         .font(.system(size: 10, design: .monospaced))
@@ -2296,19 +1892,6 @@ public struct MainWorkspaceView: View {
                         .padding(.vertical, 1)
                         .background(Color.secondary.opacity(0.14))
                         .clipShape(Capsule())
-
-                    Spacer()
-
-                    Button {
-                        viewModel.showRepoSetupSheet = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .focused($isRepoSidebarFocused)
-                    .help("Repository Settings, Switch Repo, or Disconnect (⇧⌘G)")
-                    .accessibilityLabel("GitHub repository settings")
                 }
 
                 HStack(spacing: 6) {
@@ -2388,82 +1971,6 @@ public struct MainWorkspaceView: View {
                     .accessibilityLabel("Active repository project")
                     .accessibilityValue(viewModel.activeProject?.displayName ?? "None selected")
                 }
-
-                HStack(spacing: 6) {
-                    Button {
-                        if viewModel.isInGitConflictState {
-                            viewModel.showProjectHistorySheet = true
-                        } else {
-                            Task { await viewModel.syncActiveRepository() }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if viewModel.gitSyncState.isBusy {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: syncVisual.icon)
-                                    .foregroundStyle(syncVisual.color)
-                            }
-                            Text(syncVisual.title)
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(syncVisual.isWarning ? syncVisual.color : .secondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(syncVisual.color.opacity(0.10))
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(viewModel.gitSyncState.isBusy)
-                    .help(viewModel.isInGitConflictState ? "Resolve merge conflict" : "Sync active repository with GitHub")
-                    .accessibilityLabel("Git sync status: \(syncVisual.title)")
-
-                    Spacer()
-
-                    if viewModel.activeProject != nil {
-                        Button {
-                            viewModel.showProjectHistorySheet = true
-                        } label: {
-                            Label("History", systemImage: "clock.arrow.circlepath")
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .buttonStyle(.borderless)
-                        .focused($isHistoryTriggerFocused)
-                        .help("Open Project Commit History (⌥⌘H)")
-                        .accessibilityLabel("Project commit history")
-                    }
-
-                    Button {
-                        viewModel.showNewRepoProjectSheet = true
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("New Project in Repository")
-                    .accessibilityLabel("New project in repository")
-                }
-
-                Toggle(
-                    "Include compiled PDF (main.pdf) in commits",
-                    isOn: Binding(
-                        get: { repo.includePDFsInCommits },
-                        set: { newVal in
-                            Task {
-                                await viewModel.updateActiveRepoSettings(
-                                    autoPushOnSave: repo.autoPushOnSave,
-                                    includePDFsInCommits: newVal
-                                )
-                            }
-                        }
-                    )
-                )
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .help("When enabled, ⌘S compiles and commits projects/<slug>/main.pdf alongside main.tex")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)

@@ -2,6 +2,23 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.4.0] — 2026-12-15
+
+### Added & Improved
+- **Microsoft Office–Style Collapsible Ribbon Bar & De-Duplicated Workspace UI (macOS & Windows/Tauri)**:
+  - Replaced crowded multi-level toolbar buttons with a clean, collapsible 5-tab **Microsoft Office–style Ribbon Bar** (`RibbonToolbarView.swift` on macOS and `.ribbon-shell` in `desktop/src/App.tsx` on Tauri desktop):
+    - **Home**: *File* (`New` split menu, `Open`, `Save / Save & Sync`, `Export`), *Typeset* (`Compile`, `Auto: ON/OFF`, `Fast Draft`, `Sync PDF`), and *Quick Insert* (`Cite`, `Figure`, `Math & Tables`).
+    - **Insert**: *Mathematics & Data* (direct launchers for `Math Palette`, `Matrix`, `Table Grid`, and `Chart`), *Media & Citations* (`Figure`, `Citation`, `New .bib`, `Import .bib`), and *Structure & LaTeX3* (`Paper Wizard`, `Blocks`, `Packages`, `Snippets`).
+    - **Design**: *Document Typography* (`Font Manager`, `Import Font`, `CTAN Fonts`, `Bib Style`, `\emph→\textit`) and *Editor Appearance* (`Editor Font` popover, `Theme` menu, `Size −` / `Size +`).
+    - **Review & GitHub**: *Proofing & Quality* (`Spellcheck`, `Pre-Flight`, `Diagnostics`, `Word Budget`, `Student Mode`) and *GitHub Version Control* (`Repo Settings`, `Commit...`, `Sync GitHub`, `History`, `New Project`, `Commit PDF`).
+    - **View**: *Workspace Panels* (`Sidebar`, `Console`, `Outline`, `BibTeX`, `Templates`), *Editor Buffer* (`Main .tex`, `Bib .bib`), and *PDF Preview Zoom* (`Zoom Out`, `Fit Width`, `Zoom In`).
+  - Removed duplicate controls across the window titlebar, editor sub-header, PDF preview sub-header, sidebar GitHub card, and bottom status bar, and placed a Microsoft Office–style PDF zoom stepper (`− 100% +`) in the bottom-right corner of the status bar.
+- **No-Op PDF Timestamp Commit Guard**:
+  - Guarded `syncCompiledPDFToActiveProjectIfNeeded` and `saveAndCommitCurrentProject` (`DocumentViewModel.swift`) so passive recompiles (such as opening a project or clicking `Compile` without editing `.tex`, `.bib`, or `figures/`) do not overwrite an existing `main.pdf` with PDF `/CreationDate`-only byte changes or create empty commits on `Save & Sync (⌘S)`.
+- Bumped application version to `0.4.0` (Build `15`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.4.0-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.3.8.1] — 2026-12-15
 
 ### Fixed & Improved

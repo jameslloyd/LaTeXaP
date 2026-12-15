@@ -5,6 +5,8 @@ import {
   AlertCircle,
   AlertTriangle,
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Crosshair,
   Download,
@@ -12,17 +14,23 @@ import {
   FilePlus2,
   FolderGit2,
   FolderOpen,
+  Gauge,
   GitBranch,
   History,
+  Home,
+  LayoutPanelLeft,
   Lightbulb,
   ListTree,
   Moon,
   Package,
   PackageCheck,
+  Palette,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
+  ShieldCheck,
   Sparkles,
   Sun,
   Table2,
@@ -30,6 +38,8 @@ import {
   Trash2,
   Type,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   LaTeXEditor,
@@ -147,6 +157,12 @@ export default function App() {
   const [fastDraftMode, setFastDraftMode] = useState<boolean>(false);
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfRevision, setPdfRevision] = useState<number>(0);
+  const [pdfZoom, setPdfZoom] = useState<number>(1.15);
+  const [ribbonTab, setRibbonTab] = useState<
+    "home" | "insert" | "design" | "review" | "view"
+  >("home");
+  const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [hasSynctex, setHasSynctex] = useState<boolean>(false);
   const [diagnostics, setDiagnostics] = useState<LaTeXDiagnostic[]>([]);
   const [logOutput, setLogOutput] = useState<string>("");
@@ -778,135 +794,538 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <header className="top-toolbar">
-        <div className="toolbar-group">
-          <div className="brand-pill">
-            <span className="brand-mark">TeX</span>
-            <span className="brand-name">LaTeXaP</span>
-            <span className="brand-ver">v0.3.8.1</span>
+      <header className="ribbon-shell">
+        <div className="ribbon-tab-strip">
+          <div className="ribbon-tabs-left">
+            <div className="brand-pill">
+              <span className="brand-mark">TeX</span>
+              <span className="brand-name">LaTeXaP</span>
+              <span className="brand-ver">v0.4.0</span>
+            </div>
+
+            {(
+              [
+                { id: "home", label: "Home", icon: <Home size={13} /> },
+                { id: "insert", label: "Insert", icon: <Plus size={13} /> },
+                { id: "design", label: "Design", icon: <Palette size={13} /> },
+                {
+                  id: "review",
+                  label: "Review & GitHub",
+                  icon: <ShieldCheck size={13} />,
+                },
+                {
+                  id: "view",
+                  label: "View",
+                  icon: <LayoutPanelLeft size={13} />,
+                },
+              ] as const
+            ).map((tab) => {
+              const isActive = ribbonTab === tab.id && !ribbonCollapsed;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`ribbon-tab-btn ${isActive ? "active" : ""}`}
+                  onClick={() => {
+                    if (ribbonTab === tab.id) {
+                      setRibbonCollapsed((c) => !c);
+                    } else {
+                      setRibbonTab(tab.id);
+                      setRibbonCollapsed(false);
+                    }
+                  }}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
 
-          <button
-            type="button"
-            className="tb-btn"
-            title="New Blank Document"
-            onClick={() => {
-              setActiveProject(null);
-              setSource(STARTER_TEMPLATES[0].content);
-              setCurrentFilePath(null);
-              setIsDirty(false);
-            }}
-          >
-            <FilePlus2 size={14} />
-            <span>New</span>
-          </button>
-          <button
-            type="button"
-            className="tb-btn"
-            title="Academic Paper Setup Wizard (Ctrl+Shift+N)"
-            onClick={() => setActiveModal("wizard")}
-          >
-            <Sparkles size={14} />
-            <span>Wizard</span>
-          </button>
-          <button
-            type="button"
-            className="tb-btn"
-            title="Open .tex File (Ctrl+O)"
-            onClick={() => void handleOpenFile()}
-          >
-            <FolderOpen size={14} />
-            <span>Open</span>
-          </button>
-          <button
-            type="button"
-            className="tb-btn"
-            title={
-              activeRepo && activeProject
-                ? "Save & Commit Project (Ctrl+S)"
-                : "Save .tex File (Ctrl+S)"
-            }
-            onClick={() => void handleSaveFile(false)}
-          >
-            <Save size={14} />
-            <span>
-              {activeRepo && activeProject ? "Commit" : "Save"}
-              {isDirty ? "*" : ""}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="tb-btn"
-            title="Smart Citations & CrossRef (Ctrl+Shift+K)"
-            onClick={() => setActiveModal("citations")}
-          >
-            <BookOpen size={14} />
-            <span>Cite</span>
-          </button>
-          <button
-            type="button"
-            className="tb-btn"
-            title="Visual Tables, Charts & Figures"
-            onClick={() => setActiveModal("visual")}
-          >
-            <Table2 size={14} />
-            <span>Visual</span>
-          </button>
-          <button
-            type="button"
-            className="tb-btn"
-            title="Pre-Flight Checklist & Submission .zip Export"
-            onClick={() => setActiveModal("preflight")}
-          >
-            <PackageCheck size={14} />
-            <span>Preflight</span>
-          </button>
+          <div className="ribbon-tabs-right">
+            {activeRepo && (
+              <button
+                type="button"
+                className="hint-chip"
+                style={{ border: "none", cursor: "pointer" }}
+                onClick={() => {
+                  setRibbonTab("review");
+                  setRibbonCollapsed(false);
+                }}
+                title="Open Review & GitHub Ribbon Tab"
+              >
+                {activeRepo.repoName}
+                {activeProject ? ` / ${activeProject.displayName}` : ""}
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn"
+              title={ribbonCollapsed ? "Expand Ribbon" : "Collapse Ribbon"}
+              onClick={() => setRibbonCollapsed((c) => !c)}
+            >
+              {ribbonCollapsed ? (
+                <ChevronDown size={14} />
+              ) : (
+                <ChevronUp size={14} />
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className={`tb-btn ${autoCompile ? "tb-btn-active-green" : ""}`}
-            onClick={() => setAutoCompile((v) => !v)}
-            title="Automatically compile PDF as you type"
-          >
-            <Zap size={14} />
-            <span>Auto: {autoCompile ? "ON" : "OFF"}</span>
-          </button>
+        {!ribbonCollapsed && (
+          <div className="ribbon-deck scroller">
+            {ribbonTab === "home" && (
+              <>
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      title="New Blank Document (Ctrl+N)"
+                      onClick={() => {
+                        setActiveProject(null);
+                        setSource(STARTER_TEMPLATES[0].content);
+                        setCurrentFilePath(null);
+                        setIsDirty(false);
+                      }}
+                    >
+                      <FilePlus2 size={17} />
+                      <span>New</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      title="Open .tex File (Ctrl+O)"
+                      onClick={() => void handleOpenFile()}
+                    >
+                      <FolderOpen size={17} />
+                      <span>Open</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      title={
+                        activeRepo && activeProject
+                          ? "Save & Commit Project (Ctrl+S)"
+                          : "Save .tex File (Ctrl+S)"
+                      }
+                      onClick={() => void handleSaveFile(false)}
+                    >
+                      <Save size={17} />
+                      <span>
+                        {activeRepo && activeProject ? "Save & Sync" : "Save"}
+                        {isDirty ? "*" : ""}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      disabled={!pdfBytes}
+                      onClick={() => void handleExportPdf()}
+                      title="Export compiled PDF"
+                    >
+                      <Download size={17} />
+                      <span>Export PDF</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">File</div>
+                </div>
 
-          <button
-            type="button"
-            className="tb-btn tb-btn-primary"
-            disabled={isCompiling}
-            onClick={() => void compileNow(undefined, undefined, true)}
-            title="Compile Now (Ctrl+B)"
-          >
-            <Play size={14} />
-            <span>{isCompiling ? "Building..." : "Compile"}</span>
-          </button>
+                <div className="ribbon-divider" />
 
-          <button
-            type="button"
-            className="tb-btn"
-            disabled={!hasSynctex}
-            onClick={() => void handleForwardSync()}
-            title="Forward SyncTeX (Ctrl+Shift+J)"
-          >
-            <Crosshair size={14} />
-            <span>Sync PDF</span>
-          </button>
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn ribbon-btn-prominent"
+                      disabled={isCompiling}
+                      onClick={() => void compileNow(undefined, undefined, true)}
+                      title="Compile Now (Ctrl+B)"
+                    >
+                      <Play size={17} />
+                      <span>{isCompiling ? "Building..." : "Compile"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${autoCompile ? "ribbon-btn-active-green" : ""}`}
+                      onClick={() => setAutoCompile((v) => !v)}
+                      title="Automatically compile PDF as you type"
+                    >
+                      <Zap size={17} />
+                      <span>Auto: {autoCompile ? "ON" : "OFF"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${fastDraftMode ? "ribbon-btn-active-amber" : ""}`}
+                      onClick={() => setFastDraftMode((v) => !v)}
+                      title="Fast Draft Mode: passes [draft] to skip heavy figure rendering while typing"
+                    >
+                      <Gauge size={17} />
+                      <span>Fast Draft</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      disabled={!hasSynctex}
+                      onClick={() => void handleForwardSync()}
+                      title="Forward SyncTeX (Ctrl+Shift+J)"
+                    >
+                      <Crosshair size={17} />
+                      <span>Sync PDF</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">Typeset</div>
+                </div>
 
-          <button
-            type="button"
-            className="tb-btn"
-            disabled={!pdfBytes}
-            onClick={() => void handleExportPdf()}
-            title="Export compiled PDF"
-          >
-            <Download size={14} />
-            <span>PDF</span>
-          </button>
-        </div>
+                <div className="ribbon-divider" />
+
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      title="Smart Citations & CrossRef (Ctrl+Shift+K)"
+                      onClick={() => setActiveModal("citations")}
+                    >
+                      <BookOpen size={17} />
+                      <span>Cite</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      title="Visual Tables, Charts & Figures"
+                      onClick={() => setActiveModal("visual")}
+                    >
+                      <Table2 size={17} />
+                      <span>Math &amp; Tables</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      title="Academic Paper Setup Wizard (Ctrl+Shift+N)"
+                      onClick={() => setActiveModal("wizard")}
+                    >
+                      <Sparkles size={17} />
+                      <span>Paper Wizard</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">Quick Insert</div>
+                </div>
+              </>
+            )}
+
+            {ribbonTab === "insert" && (
+              <>
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => setActiveModal("visual")}
+                    >
+                      <Table2 size={17} />
+                      <span>Visual Tools</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() =>
+                        insertAtCaret(
+                          "\\begin{equation}\n  E = mc^2 \\label{eq:sample}\n\\end{equation}\n"
+                        )
+                      }
+                    >
+                      <Code2 size={17} />
+                      <span>Equation</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() =>
+                        insertAtCaret(
+                          "\\begin{align}\n  f(x) &= (x + 1)^2 \\\\\n       &= x^2 + 2x + 1\n\\end{align}\n"
+                        )
+                      }
+                    >
+                      <Code2 size={17} />
+                      <span>Aligned Math</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">Mathematics &amp; Tables</div>
+                </div>
+
+                <div className="ribbon-divider" />
+
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => setActiveModal("citations")}
+                    >
+                      <BookOpen size={17} />
+                      <span>Citations &amp; .bib</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => setActiveModal("wizard")}
+                    >
+                      <Sparkles size={17} />
+                      <span>Paper Wizard</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => {
+                        setSidebarOpen(true);
+                        setSidebarTab("packages");
+                      }}
+                    >
+                      <Package size={17} />
+                      <span>Packages</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => {
+                        setSidebarOpen(true);
+                        setSidebarTab("snippets");
+                      }}
+                    >
+                      <Code2 size={17} />
+                      <span>Snippets</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">References &amp; Structure</div>
+                </div>
+              </>
+            )}
+
+            {ribbonTab === "design" && (
+              <>
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => {
+                        setSidebarOpen(true);
+                        setSidebarTab("fonts");
+                      }}
+                    >
+                      <Type size={17} />
+                      <span>Fonts Panel</span>
+                    </button>
+                    <div className="theme-picker-wrap" style={{ height: 42 }}>
+                      {EDITOR_THEME_OPTIONS.find((t) => t.id === editorTheme)
+                        ?.isLight ? (
+                        <Sun size={14} />
+                      ) : (
+                        <Moon size={14} />
+                      )}
+                      <select
+                        aria-label="Code editor theme"
+                        className="theme-select"
+                        value={editorTheme}
+                        onChange={(e) =>
+                          handleSelectEditorTheme(e.target.value as EditorThemeId)
+                        }
+                      >
+                        <optgroup label="Light Themes">
+                          {EDITOR_THEME_OPTIONS.filter((t) => t.isLight).map(
+                            (themeOpt) => (
+                              <option key={themeOpt.id} value={themeOpt.id}>
+                                {themeOpt.label}
+                              </option>
+                            )
+                          )}
+                        </optgroup>
+                        <optgroup label="Dark Themes">
+                          {EDITOR_THEME_OPTIONS.filter((t) => !t.isLight).map(
+                            (themeOpt) => (
+                              <option key={themeOpt.id} value={themeOpt.id}>
+                                {themeOpt.label}
+                              </option>
+                            )
+                          )}
+                        </optgroup>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() =>
+                        setEditorFontSize((s) => Math.max(10, s - 1))
+                      }
+                    >
+                      <Type size={14} />
+                      <span>Size −</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() =>
+                        setEditorFontSize((s) => Math.min(24, s + 1))
+                      }
+                    >
+                      <Type size={18} />
+                      <span>Size + ({editorFontSize}pt)</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">Typography &amp; Theme</div>
+                </div>
+              </>
+            )}
+
+            {ribbonTab === "review" && (
+              <>
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => setActiveModal("preflight")}
+                    >
+                      <PackageCheck size={17} />
+                      <span>Pre-Flight &amp; .zip</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${drawerOpen ? "ribbon-btn-active" : ""}`}
+                      onClick={() => setDrawerOpen((v) => !v)}
+                    >
+                      <Terminal size={17} />
+                      <span>Diagnostics ({diagnostics.length})</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">Proofing &amp; Submission</div>
+                </div>
+
+                <div className="ribbon-divider" />
+
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => setActiveModal("github-setup")}
+                    >
+                      <FolderGit2 size={17} />
+                      <span>{activeRepo ? "Repo Settings" : "Connect Repo"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      disabled={!activeRepo || !activeProject}
+                      onClick={() => setActiveModal("custom-commit")}
+                    >
+                      <GitBranch size={17} />
+                      <span>Commit...</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      disabled={!activeRepo || gitBusy}
+                      onClick={() => void handleSyncRepo()}
+                    >
+                      <RefreshCw size={17} />
+                      <span>{gitBusy ? "Syncing..." : "Sync GitHub"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      disabled={!activeRepo || !activeProject}
+                      onClick={() => void handleOpenHistory()}
+                    >
+                      <History size={17} />
+                      <span>History</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">GitHub Version Control</div>
+                </div>
+              </>
+            )}
+
+            {ribbonTab === "view" && (
+              <>
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${sidebarOpen ? "ribbon-btn-active" : ""}`}
+                      onClick={() => setSidebarOpen((v) => !v)}
+                    >
+                      <LayoutPanelLeft size={17} />
+                      <span>Sidebar</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${drawerOpen ? "ribbon-btn-active" : ""}`}
+                      onClick={() => setDrawerOpen((v) => !v)}
+                    >
+                      <Terminal size={17} />
+                      <span>Console</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => {
+                        setSidebarOpen(true);
+                        setSidebarTab("outline");
+                      }}
+                    >
+                      <ListTree size={17} />
+                      <span>Outline</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">Workspace Panels</div>
+                </div>
+
+                <div className="ribbon-divider" />
+
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() =>
+                        setPdfZoom((z) =>
+                          Math.max(0.5, Number((z - 0.15).toFixed(2)))
+                        )
+                      }
+                    >
+                      <ZoomOut size={17} />
+                      <span>Zoom Out</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() => setPdfZoom(1.15)}
+                    >
+                      <RotateCcw size={17} />
+                      <span>Reset ({Math.round(pdfZoom * 100)}%)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ribbon-btn"
+                      onClick={() =>
+                        setPdfZoom((z) =>
+                          Math.min(2.5, Number((z + 0.15).toFixed(2)))
+                        )
+                      }
+                    >
+                      <ZoomIn size={17} />
+                      <span>Zoom In</span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">PDF Preview Zoom</div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </header>
 
       {/* Banners: Conflict / Remote Updates / New Release */}
@@ -976,7 +1395,8 @@ export default function App() {
       )}
 
       <div className="workspace-body">
-        <aside className="sidebar">
+        {sidebarOpen && (
+          <aside className="sidebar">
           <div className="sidebar-tabs-6" role="tablist">
             {(
               [
@@ -1363,7 +1783,8 @@ export default function App() {
               </div>
             )}
           </div>
-        </aside>
+          </aside>
+        )}
 
         <main className="split-workspace">
           <div className="panes-row">
@@ -1390,17 +1811,6 @@ export default function App() {
                       {bibFileLabel} ({bibEntries.length})
                     </span>
                   </button>
-                  {activeEditorTarget === "bib" && (
-                    <button
-                      type="button"
-                      className="tb-btn"
-                      onClick={() => setActiveModal("citations")}
-                      title="Manage entries or add via structured form"
-                    >
-                      <Plus size={13} />
-                      <span>Manage Entries</span>
-                    </button>
-                  )}
                   {isDirty && (
                     <span className="pane-title" style={{ opacity: 0.75 }}>
                       • Modified
@@ -1408,41 +1818,7 @@ export default function App() {
                   )}
                 </div>
                 <div className="pane-actions">
-                  <div className="theme-picker-wrap">
-                    {EDITOR_THEME_OPTIONS.find((t) => t.id === editorTheme)
-                      ?.isLight ? (
-                      <Sun size={13} />
-                    ) : (
-                      <Moon size={13} />
-                    )}
-                    <select
-                      aria-label="Code editor theme"
-                      className="theme-select"
-                      value={editorTheme}
-                      onChange={(e) =>
-                        handleSelectEditorTheme(e.target.value as EditorThemeId)
-                      }
-                    >
-                      <optgroup label="Light Themes">
-                        {EDITOR_THEME_OPTIONS.filter((t) => t.isLight).map(
-                          (themeOpt) => (
-                            <option key={themeOpt.id} value={themeOpt.id}>
-                              {themeOpt.label}
-                            </option>
-                          )
-                        )}
-                      </optgroup>
-                      <optgroup label="Dark Themes">
-                        {EDITOR_THEME_OPTIONS.filter((t) => !t.isLight).map(
-                          (themeOpt) => (
-                            <option key={themeOpt.id} value={themeOpt.id}>
-                              {themeOpt.label}
-                            </option>
-                          )
-                        )}
-                      </optgroup>
-                    </select>
-                  </div>
+                  <span className="hint-chip">Ln {cursorLine}</span>
                 </div>
               </div>
 
@@ -1472,7 +1848,7 @@ export default function App() {
                 pdfRevision={pdfRevision}
                 isCompiling={isCompiling}
                 fastDraftMode={fastDraftMode}
-                onToggleFastDraftMode={() => setFastDraftMode((v) => !v)}
+                zoom={pdfZoom}
                 highlightBox={highlightBox}
                 onBackwardSync={handleBackwardSync}
               />
@@ -1617,13 +1993,42 @@ export default function App() {
             {stats.proseWords} words
             {stats.abstractWords > 0 ? ` (Abstract: ${stats.abstractWords})` : ""}
           </span>
-          <span>Ln {cursorLine}</span>
           {lastDurationMs != null && (
             <span>{(lastDurationMs / 1000).toFixed(2)}s</span>
           )}
-          <span>
-            Engine: {engineInfo?.available ? "Tectonic Ready" : "Checking..."}
+          <span title={engineInfo?.path ?? "Embedded Tectonic"}>
+            {engineInfo?.available ? "Tectonic" : "Checking..."}
           </span>
+          <div className="status-zoom-controls">
+            <button
+              type="button"
+              className="status-zoom-btn"
+              aria-label="Zoom out PDF"
+              onClick={() =>
+                setPdfZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))
+              }
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="status-zoom-label"
+              title="Reset PDF zoom"
+              onClick={() => setPdfZoom(1.15)}
+            >
+              {Math.round(pdfZoom * 100)}%
+            </button>
+            <button
+              type="button"
+              className="status-zoom-btn"
+              aria-label="Zoom in PDF"
+              onClick={() =>
+                setPdfZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))
+              }
+            >
+              +
+            </button>
+          </div>
         </div>
       </footer>
 

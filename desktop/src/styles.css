@@ -124,6 +124,174 @@ body,
   flex-shrink: 0;
 }
 
+.ribbon-shell {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.ribbon-tab-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 0 10px;
+  gap: 8px;
+}
+
+.ribbon-tabs-left,
+.ribbon-tabs-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ribbon-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px 7px 12px;
+  border: none;
+  border-bottom: 2.5px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: 6px 6px 0 0;
+}
+
+.ribbon-tab-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.ribbon-tab-btn.active {
+  color: var(--text-primary);
+  font-weight: 600;
+  border-bottom-color: #3949ab;
+}
+
+.ribbon-deck {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 6px 12px 5px 12px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-app);
+  overflow-x: auto;
+}
+
+.ribbon-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.ribbon-group-items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ribbon-group-title {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+.ribbon-divider {
+  width: 1px;
+  height: 48px;
+  background: var(--border-color);
+  margin-bottom: 3px;
+  flex-shrink: 0;
+}
+
+.ribbon-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 58px;
+  min-height: 46px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ribbon-btn:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  border-color: var(--border-color);
+}
+
+.ribbon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ribbon-btn-prominent {
+  background: rgba(57, 73, 171, 0.13);
+  border-color: rgba(57, 73, 171, 0.45);
+  color: #5c6bc0;
+  font-weight: 600;
+}
+
+.ribbon-btn-active {
+  background: var(--bg-elevated);
+  border-color: var(--border-color);
+  font-weight: 600;
+}
+
+.ribbon-btn-active-green {
+  background: rgba(0, 137, 123, 0.15);
+  border-color: rgba(0, 137, 123, 0.5);
+  color: #00897b;
+  font-weight: 600;
+}
+
+.ribbon-btn-active-amber {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #d97706;
+  font-weight: 600;
+}
+
+.status-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.status-zoom-btn,
+.status-zoom-label {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.status-zoom-btn:hover,
+.status-zoom-label:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
 .toolbar-group {
   display: flex;
   align-items: center;
