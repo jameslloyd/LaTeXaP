@@ -271,3 +271,51 @@ export interface ExportBundleResult {
   included_files: string[];
   warnings: string[];
 }
+
+export type SpellCheckLanguageId = "en_GB";
+
+export interface SpellCheckLanguageOption {
+  id: SpellCheckLanguageId;
+  displayName: string;
+  shortBadge: string;
+}
+
+export const SPELLCHECK_LANGUAGES: SpellCheckLanguageOption[] = [
+  {
+    id: "en_GB",
+    displayName: "English (UK)",
+    shortBadge: "EN-GB",
+  },
+];
+
+export type EditorBarMode = "find" | "findAndReplace" | "spellCheck" | null;
+
+export interface EditorFindOptions {
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  useRegex: boolean;
+}
+
+export interface EditorFindMatch {
+  index: number;
+  line: number;
+  from: number;
+  to: number;
+  matchedText: string;
+}
+
+export interface EditorReplacementItem {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+export interface SpellingIssue {
+  id: string;
+  word: string;
+  line: number;
+  from: number;
+  to: number;
+  suggestions: string[];
+  language: SpellCheckLanguageId;
+}

@@ -433,7 +433,122 @@ public struct FigureInsertConfig: Equatable, Sendable {
     }
 }
 
-// MARK: - Caret-Accurate Insertion, Spellcheck & Submission Export Models
+// MARK: - Caret-Accurate Insertion, Find & Replace, Spellcheck & Submission Export Models
+
+public enum SpellCheckLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case ukEnglish = "en_GB"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .ukEnglish:
+            return "English (UK)"
+        }
+    }
+
+    public var shortBadge: String {
+        switch self {
+        case .ukEnglish:
+            return "EN-GB"
+        }
+    }
+
+    public var nsSpellCheckerCode: String {
+        switch self {
+        case .ukEnglish:
+            return "en_GB"
+        }
+    }
+}
+
+public enum EditorBarMode: String, Codable, Equatable, Sendable {
+    case find
+    case findAndReplace
+    case spellCheck
+}
+
+public struct EditorFindOptions: Codable, Equatable, Sendable {
+    public var caseSensitive: Bool
+    public var wholeWord: Bool
+    public var useRegex: Bool
+
+    public init(
+        caseSensitive: Bool = false,
+        wholeWord: Bool = false,
+        useRegex: Bool = false
+    ) {
+        self.caseSensitive = caseSensitive
+        self.wholeWord = wholeWord
+        self.useRegex = useRegex
+    }
+}
+
+public struct EditorFindMatch: Identifiable, Equatable, Sendable {
+    public let index: Int
+    public let line: Int
+    public let nsRange: NSRange
+    public let matchedText: String
+
+    public var id: String {
+        "\(index)-\(nsRange.location)-\(nsRange.length)"
+    }
+
+    public init(index: Int, line: Int, nsRange: NSRange, matchedText: String) {
+        self.index = index
+        self.line = line
+        self.nsRange = nsRange
+        self.matchedText = matchedText
+    }
+}
+
+public struct EditorReplacementItem: Equatable, Sendable {
+    public let nsRange: NSRange
+    public let replacementText: String
+
+    public init(nsRange: NSRange, replacementText: String) {
+        self.nsRange = nsRange
+        self.replacementText = replacementText
+    }
+}
+
+public struct EditorReplacementRequest: Equatable, Sendable {
+    public let id: UUID
+    public let targetBuffer: EditorBufferTarget
+    public let items: [EditorReplacementItem]
+    public let selectAfterRange: NSRange?
+
+    public init(
+        id: UUID = UUID(),
+        targetBuffer: EditorBufferTarget,
+        items: [EditorReplacementItem],
+        selectAfterRange: NSRange? = nil
+    ) {
+        self.id = id
+        self.targetBuffer = targetBuffer
+        self.items = items
+        self.selectAfterRange = selectAfterRange
+    }
+}
+
+public struct EditorFocusRangeRequest: Equatable, Sendable {
+    public let id: UUID
+    public let nsRange: NSRange
+    public let showFindPulse: Bool
+    public let makeEditorFirstResponder: Bool
+
+    public init(
+        id: UUID = UUID(),
+        nsRange: NSRange,
+        showFindPulse: Bool = true,
+        makeEditorFirstResponder: Bool = false
+    ) {
+        self.id = id
+        self.nsRange = nsRange
+        self.showFindPulse = showFindPulse
+        self.makeEditorFirstResponder = makeEditorFirstResponder
+    }
+}
 
 public struct EditorInsertionRequest: Equatable, Sendable {
     public let id: UUID
@@ -453,13 +568,22 @@ public struct SpellingIssue: Identifiable, Equatable, Sendable {
     public let line: Int
     public let nsRange: NSRange
     public let suggestions: [String]
+    public let language: SpellCheckLanguage
 
-    public init(id: String? = nil, word: String, line: Int, nsRange: NSRange, suggestions: [String]) {
+    public init(
+        id: String? = nil,
+        word: String,
+        line: Int,
+        nsRange: NSRange,
+        suggestions: [String],
+        language: SpellCheckLanguage = .ukEnglish
+    ) {
         self.id = id ?? "\(nsRange.location)-\(nsRange.length)-\(word)"
         self.word = word
         self.line = line
         self.nsRange = nsRange
         self.suggestions = suggestions
+        self.language = language
     }
 }
 

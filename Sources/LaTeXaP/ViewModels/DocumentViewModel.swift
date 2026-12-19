@@ -11,6 +11,10 @@ public final class DocumentViewModel: ObservableObject {
             if sourceText != oldValue {
                 refreshDirtyFlag()
                 refreshDerivedMetadata(immediateHeavyAnalysis: false)
+                if activeEditorTarget == .tex, !findQuery.isEmpty,
+                   (editorBarMode == .find || editorBarMode == .findAndReplace) {
+                    recomputeFindMatches(preserveActiveLocation: true)
+                }
                 if autoCompileEnabled, !isInGitConflictState {
                     scheduleDebouncedCompilation()
                 }
@@ -138,6 +142,10 @@ public final class DocumentViewModel: ObservableObject {
             if managedBibContent != oldValue {
                 refreshDirtyFlag()
                 refreshDerivedMetadata(immediateHeavyAnalysis: false)
+                if activeEditorTarget == .bib, !findQuery.isEmpty,
+                   (editorBarMode == .find || editorBarMode == .findAndReplace) {
+                    recomputeFindMatches(preserveActiveLocation: true)
+                }
                 if autoCompileEnabled, !isInGitConflictState {
                     scheduleDebouncedCompilation()
                 }
@@ -149,7 +157,15 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var selectedCitationStyle: CitationCommandStyle = .cite
     @Published public var selectedBibliographyStyle: BibliographyStylePreset = .apa
     @Published public var showCitationPickerPopover: Bool = false
-    @Published public var activeEditorTarget: EditorBufferTarget = .tex
+    @Published public var activeEditorTarget: EditorBufferTarget = .tex {
+        didSet {
+            if activeEditorTarget != oldValue {
+                if editorBarMode == .find || editorBarMode == .findAndReplace {
+                    recomputeFindMatches(preserveActiveLocation: false)
+                }
+            }
+        }
+    }
     @Published public var showBibEntryEditorSheet: Bool = false
     @Published public var editingBibEntry: BibEntry? = nil
 
@@ -165,14 +181,63 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var preflightReport: AcademicPreflightReport = .empty
     @Published public var demystifiedDiagnostics: [DemystifiedDiagnostic] = []
 
-    // MARK: - Spellcheck & Cursor-Accurate Insertion (v0.2.0)
-    @Published public var proseSpellCheckEnabled: Bool = false {
+    // MARK: - Find & Replace, UK English Spellcheck & Cursor-Accurate Insertion
+    @Published public var editorBarMode: EditorBarMode? = nil {
+        didSet {
+            if editorBarMode == .find || editorBarMode == .findAndReplace {
+                recomputeFindMatches(preserveActiveLocation: true)
+            } else if editorBarMode == .spellCheck {
+                if !proseSpellCheckEnabled {
+                    proseSpellCheckEnabled = true
+                } else {
+                    refreshSpellingIssues()
+                }
+                syncActiveSpellingIssueIndex()
+            }
+        }
+    }
+    @Published public var findQuery: String = "" {
+        didSet {
+            if findQuery != oldValue {
+                findStatusMessage = nil
+                recomputeFindMatches(preserveActiveLocation: false)
+            }
+        }
+    }
+    @Published public var replaceQuery: String = ""
+    @Published public var findOptions: EditorFindOptions = EditorFindOptions() {
+        didSet {
+            if findOptions != oldValue {
+                findStatusMessage = nil
+                recomputeFindMatches(preserveActiveLocation: false)
+            }
+        }
+    }
+    @Published public var findMatches: [EditorFindMatch] = []
+    @Published public var activeFindMatchIndex: Int? = nil
+    @Published public var findErrorMessage: String? = nil
+    @Published public var findStatusMessage: String? = nil
+    @Published public var focusFindFieldTrigger: Int = 0
+    @Published public var currentEditorSelectionText: String = ""
+    @Published public var currentEditorSelectionLocation: Int = 0
+    @Published public var pendingEditorReplacement: EditorReplacementRequest?
+    @Published public var pendingEditorFocusRange: EditorFocusRangeRequest?
+
+    @Published public var spellCheckLanguage: SpellCheckLanguage = .ukEnglish {
+        didSet {
+            userDefaults.set(spellCheckLanguage.rawValue, forKey: Self.spellCheckLanguageKey)
+            refreshSpellingIssues()
+        }
+    }
+    @Published public var proseSpellCheckEnabled: Bool = true {
         didSet {
             userDefaults.set(proseSpellCheckEnabled, forKey: Self.proseSpellCheckEnabledKey)
             refreshSpellingIssues()
         }
     }
     @Published public var spellingIssues: [SpellingIssue] = []
+    @Published public var activeSpellingIssueIndex: Int? = nil
+    @Published public private(set) var learnedSpellingWords: Set<String> = []
     @Published public var pendingEditorInsertion: EditorInsertionRequest?
     @Published public var showFigureAssistantSheet: Bool = false
     @Published public var pendingDroppedFigureURL: URL?
@@ -215,7 +280,9 @@ public final class DocumentViewModel: ObservableObject {
     private static let useLightEditorBackgroundDefaultsKey = "LaTeXaP.useLightEditorBackground"
     private static let rubricTargetsDefaultsKey = "LaTeXaP.rubricTargets"
     private static let proseSpellCheckEnabledKey = "LaTeXaP.proseSpellCheckEnabled"
+    private static let spellCheckLanguageKey = "LaTeXaP.spellCheckLanguage"
     private static let ignoredSpellingWordsKey = "LaTeXaP.ignoredSpellingWords"
+    private static let learnedSpellingWordsKey = "LaTeXaP.learnedSpellingWords"
     private static let connectedGitHubReposKey = "LaTeXaP.connectedGitHubRepos"
     private static let activeGitHubRepoIDKey = "LaTeXaP.activeGitHubRepoID"
     private static let activeGitHubProjectIDKey = "LaTeXaP.activeGitHubProjectID"
@@ -296,9 +363,22 @@ public final class DocumentViewModel: ObservableObject {
            let decodedRubric = try? JSONDecoder().decode(RubricTargetConfig.self, from: rubricData) {
             self.rubricTargets = decodedRubric
         }
-        self.proseSpellCheckEnabled = userDefaults.bool(forKey: Self.proseSpellCheckEnabledKey)
+        if let storedLangRaw = userDefaults.string(forKey: Self.spellCheckLanguageKey),
+           let storedLang = SpellCheckLanguage(rawValue: storedLangRaw) {
+            self.spellCheckLanguage = storedLang
+        } else {
+            self.spellCheckLanguage = .ukEnglish
+        }
+        if userDefaults.object(forKey: Self.proseSpellCheckEnabledKey) != nil {
+            self.proseSpellCheckEnabled = userDefaults.bool(forKey: Self.proseSpellCheckEnabledKey)
+        } else {
+            self.proseSpellCheckEnabled = true
+        }
         if let storedIgnored = userDefaults.stringArray(forKey: Self.ignoredSpellingWordsKey) {
             self.ignoredSpellingWords = Set(storedIgnored)
+        }
+        if let storedLearned = userDefaults.stringArray(forKey: Self.learnedSpellingWordsKey) {
+            self.learnedSpellingWords = Set(storedLearned)
         }
 
         if let repoData = userDefaults.data(forKey: Self.connectedGitHubReposKey),
@@ -502,6 +582,9 @@ public final class DocumentViewModel: ObservableObject {
                 self.refreshSpellingIssues()
             }
         }
+        if editorBarMode == .spellCheck {
+            refreshSpellingIssues()
+        }
     }
 
     private func applyHeavyDerivedMetadataSynchronously() {
@@ -543,12 +626,34 @@ public final class DocumentViewModel: ObservableObject {
         return false
     }
 
-    private func refreshSpellingIssues() {
+    public func refreshSpellingIssues() {
         guard proseSpellCheckEnabled else {
             spellingIssues = []
+            activeSpellingIssueIndex = nil
             return
         }
-        spellingIssues = LaTeXSpellCheckService.scan(source: sourceText, ignoredWords: ignoredSpellingWords)
+        spellingIssues = LaTeXSpellCheckService.scan(
+            source: sourceText,
+            language: spellCheckLanguage,
+            ignoredWords: ignoredSpellingWords,
+            learnedWords: learnedSpellingWords
+        )
+        syncActiveSpellingIssueIndex()
+    }
+
+    private func syncActiveSpellingIssueIndex() {
+        guard !spellingIssues.isEmpty else {
+            activeSpellingIssueIndex = nil
+            return
+        }
+        if let existing = activeSpellingIssueIndex, existing >= 0, existing < spellingIssues.count {
+            return
+        }
+        if let idx = spellingIssues.firstIndex(where: { $0.nsRange.location >= currentEditorSelectionLocation }) {
+            activeSpellingIssueIndex = idx
+        } else {
+            activeSpellingIssueIndex = 0
+        }
     }
 
     public func scheduleDebouncedCompilation() {
@@ -1587,6 +1692,226 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Editor Find & Replace + UK English Spell Checker Actions
+
+    public var activeEditorBufferText: String {
+        get { activeEditorTarget == .bib ? managedBibContent : sourceText }
+        set {
+            if activeEditorTarget == .bib {
+                managedBibContent = newValue
+            } else {
+                sourceText = newValue
+            }
+        }
+    }
+
+    public var ignoredSpellingWordsList: [String] {
+        Array(ignoredSpellingWords).sorted()
+    }
+
+    public var learnedSpellingWordsList: [String] {
+        Array(learnedSpellingWords).sorted()
+    }
+
+    public func openFindBar(withReplace: Bool = false, seedFromSelection: Bool = true) {
+        if seedFromSelection {
+            let candidate = currentEditorSelectionText.trimmingCharacters(in: .newlines)
+            if !candidate.isEmpty, !candidate.contains("\n"), candidate.count <= 160 {
+                findQuery = candidate
+            }
+        }
+        editorBarMode = withReplace ? .findAndReplace : .find
+        focusFindFieldTrigger += 1
+        recomputeFindMatches(preserveActiveLocation: true)
+    }
+
+    public func openSpellCheckerBar() {
+        activeEditorTarget = .tex
+        editorBarMode = .spellCheck
+        if let idx = activeSpellingIssueIndex, idx >= 0, idx < spellingIssues.count {
+            focusEditorRange(spellingIssues[idx].nsRange, showPulse: true)
+        }
+    }
+
+    public func closeEditorBar() {
+        editorBarMode = nil
+        findStatusMessage = nil
+    }
+
+    public func useSelectionForFind() {
+        let candidate = currentEditorSelectionText.trimmingCharacters(in: .newlines)
+        guard !candidate.isEmpty else {
+            openFindBar(withReplace: editorBarMode == .findAndReplace, seedFromSelection: false)
+            return
+        }
+        findQuery = candidate
+        if editorBarMode != .find && editorBarMode != .findAndReplace {
+            editorBarMode = .find
+        }
+        recomputeFindMatches(preserveActiveLocation: false)
+    }
+
+    public func recomputeFindMatches(preserveActiveLocation: Bool) {
+        guard !findQuery.isEmpty else {
+            findMatches = []
+            activeFindMatchIndex = nil
+            findErrorMessage = nil
+            return
+        }
+
+        let previousAnchorOffset: Int = {
+            if preserveActiveLocation,
+               let activeIdx = activeFindMatchIndex,
+               activeIdx >= 0,
+               activeIdx < findMatches.count {
+                return findMatches[activeIdx].nsRange.location
+            }
+            return currentEditorSelectionLocation
+        }()
+
+        switch EditorFindReplaceService.findMatches(
+            in: activeEditorBufferText,
+            query: findQuery,
+            options: findOptions
+        ) {
+        case .failure(let err):
+            findMatches = []
+            activeFindMatchIndex = nil
+            findErrorMessage = err.localizedDescription
+        case .success(let matches):
+            findErrorMessage = nil
+            findMatches = matches
+            activeFindMatchIndex = EditorFindReplaceService.nearestMatchIndex(
+                for: previousAnchorOffset,
+                in: matches
+            )
+        }
+    }
+
+    public func findNextMatch() {
+        if findMatches.isEmpty && !findQuery.isEmpty {
+            recomputeFindMatches(preserveActiveLocation: false)
+        }
+        guard !findMatches.isEmpty else { return }
+        let nextIndex: Int
+        if let current = activeFindMatchIndex {
+            nextIndex = (current + 1) % findMatches.count
+        } else {
+            nextIndex = EditorFindReplaceService.nearestMatchIndex(
+                for: currentEditorSelectionLocation,
+                in: findMatches
+            ) ?? 0
+        }
+        activeFindMatchIndex = nextIndex
+        focusEditorRange(findMatches[nextIndex].nsRange, showPulse: true)
+    }
+
+    public func findPreviousMatch() {
+        if findMatches.isEmpty && !findQuery.isEmpty {
+            recomputeFindMatches(preserveActiveLocation: false)
+        }
+        guard !findMatches.isEmpty else { return }
+        let prevIndex: Int
+        if let current = activeFindMatchIndex {
+            prevIndex = (current - 1 + findMatches.count) % findMatches.count
+        } else {
+            prevIndex = max(0, findMatches.count - 1)
+        }
+        activeFindMatchIndex = prevIndex
+        focusEditorRange(findMatches[prevIndex].nsRange, showPulse: true)
+    }
+
+    @discardableResult
+    public func replaceCurrentFindMatch() -> Bool {
+        if findMatches.isEmpty && !findQuery.isEmpty {
+            recomputeFindMatches(preserveActiveLocation: true)
+        }
+        guard !findMatches.isEmpty else { return false }
+        let idx = activeFindMatchIndex ?? 0
+        guard idx >= 0, idx < findMatches.count else { return false }
+        let targetMatch = findMatches[idx]
+
+        switch EditorFindReplaceService.replaceMatch(
+            at: idx,
+            matches: findMatches,
+            in: activeEditorBufferText,
+            query: findQuery,
+            replacement: replaceQuery,
+            options: findOptions
+        ) {
+        case .failure(let err):
+            findErrorMessage = err.localizedDescription
+            return false
+        case .success(let outcome):
+            let anchorAfter = NSMaxRange(outcome.replacedRange)
+            pendingEditorReplacement = EditorReplacementRequest(
+                targetBuffer: activeEditorTarget,
+                items: [EditorReplacementItem(nsRange: targetMatch.nsRange, replacementText: outcome.resolvedReplacement)],
+                selectAfterRange: outcome.replacedRange
+            )
+            currentEditorSelectionLocation = anchorAfter
+            activeEditorBufferText = outcome.updatedSource
+            recomputeFindMatches(preserveActiveLocation: false)
+            if let nextIdx = activeFindMatchIndex, nextIdx < findMatches.count {
+                focusEditorRange(findMatches[nextIdx].nsRange, showPulse: true)
+            }
+            findStatusMessage = "Replaced 1 match"
+            return true
+        }
+    }
+
+    @discardableResult
+    public func replaceAllFindMatches() -> Int {
+        guard !findQuery.isEmpty else { return 0 }
+        switch EditorFindReplaceService.replaceAll(
+            in: activeEditorBufferText,
+            query: findQuery,
+            replacement: replaceQuery,
+            options: findOptions
+        ) {
+        case .failure(let err):
+            findErrorMessage = err.localizedDescription
+            return 0
+        case .success(let outcome):
+            guard outcome.count > 0 else {
+                findStatusMessage = "0 matches replaced"
+                return 0
+            }
+            pendingEditorReplacement = EditorReplacementRequest(
+                targetBuffer: activeEditorTarget,
+                items: outcome.items,
+                selectAfterRange: nil
+            )
+            activeEditorBufferText = outcome.updatedSource
+            recomputeFindMatches(preserveActiveLocation: false)
+            findStatusMessage = "Replaced \(outcome.count) match\(outcome.count == 1 ? "" : "es")"
+            return outcome.count
+        }
+    }
+
+    public func selectNextSpellingIssue() {
+        guard !spellingIssues.isEmpty else { return }
+        let next = ((activeSpellingIssueIndex ?? -1) + 1) % spellingIssues.count
+        activeSpellingIssueIndex = next
+        focusEditorRange(spellingIssues[next].nsRange, showPulse: true)
+    }
+
+    public func selectPreviousSpellingIssue() {
+        guard !spellingIssues.isEmpty else { return }
+        let current = activeSpellingIssueIndex ?? 0
+        let prev = (current - 1 + spellingIssues.count) % spellingIssues.count
+        activeSpellingIssueIndex = prev
+        focusEditorRange(spellingIssues[prev].nsRange, showPulse: true)
+    }
+
+    private func focusEditorRange(_ range: NSRange, showPulse: Bool, makeEditorFirstResponder: Bool = false) {
+        pendingEditorFocusRange = EditorFocusRangeRequest(
+            nsRange: range,
+            showFindPulse: showPulse,
+            makeEditorFirstResponder: makeEditorFirstResponder
+        )
+    }
+
     public func applySpellingSuggestion(_ issue: SpellingIssue, replacement: String) {
         let nsSource = sourceText as NSString
         guard issue.nsRange.location != NSNotFound,
@@ -1598,7 +1923,44 @@ public final class DocumentViewModel: ObservableObject {
             refreshSpellingIssues()
             return
         }
+        let newRange = NSRange(location: issue.nsRange.location, length: (replacement as NSString).length)
+        pendingEditorReplacement = EditorReplacementRequest(
+            targetBuffer: .tex,
+            items: [EditorReplacementItem(nsRange: issue.nsRange, replacementText: replacement)],
+            selectAfterRange: newRange
+        )
+        currentEditorSelectionLocation = NSMaxRange(newRange)
         sourceText = nsSource.replacingCharacters(in: issue.nsRange, with: replacement)
+        refreshSpellingIssues()
+        if editorBarMode == .spellCheck,
+           let nextIdx = activeSpellingIssueIndex,
+           nextIdx < spellingIssues.count {
+            focusEditorRange(spellingIssues[nextIdx].nsRange, showPulse: true)
+        }
+    }
+
+    @discardableResult
+    public func replaceAllSpellingOccurrences(word: String, with replacement: String) -> Int {
+        refreshSpellingIssues()
+        let matchingIssues = spellingIssues.filter { $0.word == word }
+        guard !matchingIssues.isEmpty else { return 0 }
+        let items = matchingIssues.map {
+            EditorReplacementItem(nsRange: $0.nsRange, replacementText: replacement)
+        }
+        let mutable = NSMutableString(string: sourceText)
+        for item in items.reversed() {
+            if item.nsRange.location >= 0, NSMaxRange(item.nsRange) <= mutable.length {
+                mutable.replaceCharacters(in: item.nsRange, with: item.replacementText)
+            }
+        }
+        pendingEditorReplacement = EditorReplacementRequest(
+            targetBuffer: .tex,
+            items: items,
+            selectAfterRange: nil
+        )
+        sourceText = mutable as String
+        refreshSpellingIssues()
+        return items.count
     }
 
     public func ignoreSpellingWord(_ word: String) {
@@ -1606,6 +1968,26 @@ public final class DocumentViewModel: ObservableObject {
         guard !normalized.isEmpty else { return }
         ignoredSpellingWords.insert(normalized)
         userDefaults.set(Array(ignoredSpellingWords).sorted(), forKey: Self.ignoredSpellingWordsKey)
+        refreshSpellingIssues()
+    }
+
+    public func unignoreSpellingWord(_ word: String) {
+        ignoredSpellingWords.remove(word)
+        userDefaults.set(Array(ignoredSpellingWords).sorted(), forKey: Self.ignoredSpellingWordsKey)
+        refreshSpellingIssues()
+    }
+
+    public func learnSpellingWord(_ word: String) {
+        let normalized = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return }
+        learnedSpellingWords.insert(normalized)
+        userDefaults.set(Array(learnedSpellingWords).sorted(), forKey: Self.learnedSpellingWordsKey)
+        refreshSpellingIssues()
+    }
+
+    public func unlearnSpellingWord(_ word: String) {
+        learnedSpellingWords.remove(word)
+        userDefaults.set(Array(learnedSpellingWords).sorted(), forKey: Self.learnedSpellingWordsKey)
         refreshSpellingIssues()
     }
 

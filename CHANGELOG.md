@@ -8,6 +8,21 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.4.1] — 2026-12-19
+
+### Added & Improved
+- **Editor Pane Find & Replace (macOS & Windows/Tauri)**:
+  - Added a docked inline **Find & Replace Bar** (`EditorFindSpellBarView.swift` / `EditorFindReplaceService.swift` on macOS and `EditorFindSpellBar.tsx` / `findReplace.ts` on Tauri desktop) supporting both `.tex` manuscript and `references.bib` buffers.
+  - Supports **Match Case (`Aa`)**, LaTeX-aware **Whole Word (`Word`)** boundaries (so `\section` matches `\section{...}` without matching `\subsection` or `\section*`), and **Regular Expressions (`.*`)** with `$1`/`$2` capture-group templates that preserve literal LaTeX backslashes (`\emph{$1}`) and `$` math tokens in literal mode.
+  - Highlights all matches live in the editor with active-match focus, auto-seeds from the active selection, groups **Replace** and **Replace All** into a single undoable step (`⌘Z` / `Ctrl+Z`), and integrates with **`⌘F` / `Ctrl+F`**, **`⌥⌘F` / `Ctrl+H`**, **`⌘G` / `⌥⌘G`** (`F3` / `Shift+F3`), **`⌘E`**, the editor header **`Find`** pill, and **Home → Editing** in the Ribbon Bar.
+- **English (UK) (`en_GB`) Prose Spell Checker & LaTeX Command/Control Masking (macOS & Windows/Tauri)**:
+  - Added an extensible `SpellCheckLanguage` architecture with **English (UK)** (`en_GB`) implemented first and enabled by default (`NSSpellChecker` pinned to `"en_GB"` on macOS and Hunspell `nspell` + `dictionary-en-gb` on Tauri desktop), paired with a deterministic **US → UK orthography detector and priority suggestion ranker** (`color` → `colour`, `behavior` → `behaviour`, `analyze` → `analyse`, `center` → `centre`, `traveling` → `travelling`, `modeling` → `modelling`, `gray` → `grey`, `artifact` → `artefact`, `aluminum` → `aluminium`, preserving original capitalization).
+  - Upgraded the offset-preserving LaTeX masker with a brace- and bracket-balanced command/argument scanner that ignores valid LaTeX commands, `expl3`/`xparse` identifiers, `\makeatletter` blocks, table column specs (`\begin{tabular}{@{}lcr@{}}`, `\multicolumn`, `\cmidrule(lr)`), `xcolor` color specifiers (`\textcolor{gray}{...}`, `\definecolor`), `siunitx` units (`\qty`, `\SI`, `\unit`), `mhchem` formulas (`\ce{...}`), `\texttt`/`\path`/`\url` literals, emails, TeX accents (`Schr\"{o}dinger`), and CTAN package/engine keywords—while spellchecking free-text prose inside curly braces and optional headings even in the preamble (`\title{...}`, `\title[...]{...}`, `\subtitle{...}`, `\thanks{...}`, `\keywords{...}`, `\newtheorem` headings, preamble `\begin{abstract}`, `\section[...]{...}`, `\caption[...]{...}`, `\footnote{...}`, and `title={...}` / `caption={...}` options).
+  - Added an interactive **Spelling Bar** (**`EN-GB` pill** in the editor header, **`⇧⌘;` / `Ctrl+Shift+;`**, and **Home / Review & GitHub** Ribbon controls) plus right-click editor actions for one-click replacement, **Replace All**, **Ignore**, **Add to English (UK) Dictionary**, and a **Custom Words** manager popover.
+- Bumped application version to `0.4.1` (Build `16`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.4.1-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.4.0] — 2026-12-15
 
 ### Added & Improved

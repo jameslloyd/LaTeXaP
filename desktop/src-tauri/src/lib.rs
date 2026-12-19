@@ -215,7 +215,7 @@ async fn search_crossref(query: String) -> Result<serde_json::Value, String> {
         return Ok(serde_json::json!([]));
     }
     let client = reqwest::Client::builder()
-        .user_agent("LaTeXaP-Desktop/0.4.0 (mailto:latexap@example.com)")
+        .user_agent("LaTeXaP-Desktop/0.4.1 (mailto:latexap@example.com)")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 

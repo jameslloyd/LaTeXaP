@@ -1052,7 +1052,7 @@ struct LaTeXaPTests {
     @Test func latexAwareProseSpellCheckMaskingAndSuggestions() {
         let doc = #"""
         \documentclass{article}
-        \title{TypppoInPreambleShouldBeIgnored}
+        \usepackage{typppopackageinpreamble}
         \ExplSyntaxOn
         \tl_new:N \l_typppo_ignored_tl
         \ExplSyntaxOff
@@ -1069,7 +1069,7 @@ struct LaTeXaPTests {
 
         let masked = LaTeXSpellCheckService.maskedProseString(from: doc)
         #expect((masked as NSString).length == (doc as NSString).length)
-        #expect(!masked.contains("TypppoInPreambleShouldBeIgnored"))
+        #expect(!masked.contains("typppopackageinpreamble"))
         #expect(!masked.contains("l_typppo_ignored_tl"))
         #expect(!masked.contains("Commetn"))
         #expect(!masked.contains("nonexistentkey"))
@@ -1080,7 +1080,7 @@ struct LaTeXaPTests {
 
         let issues = LaTeXSpellCheckService.scan(source: doc)
         let issueWords = Set(issues.map(\.word))
-        #expect(!issueWords.contains("TypppoInPreambleShouldBeIgnored"))
+        #expect(!issueWords.contains("typppopackageinpreamble"))
         #expect(!issueWords.contains("nonexistentkey"))
         #expect(!issueWords.contains("typppo"))
         #expect(!issueWords.isDisjoint(with: ["recieve", "Thiss", "sentnce", "mispellings"]))
@@ -2782,5 +2782,375 @@ struct LaTeXaPTests {
         collapsedHosting.frame = NSRect(x: 0, y: 0, width: 1200, height: 40)
         collapsedHosting.layoutSubtreeIfNeeded()
         #expect(collapsedHosting.fittingSize.height < 45)
+    }
+
+    @Test func editorFindAndReplaceLiteralWholeWordAndRegex() throws {
+        let sample = #"""
+        \section{Introduction}
+        \subsection{Background}
+        \section*{Acknowledgements}
+        The colour model uses Colour metrics and colourful plots.
+        Value x = 1 and x = 2.
+        """#
+
+        // 1. Case-insensitive vs case-sensitive
+        let ciMatches = try EditorFindReplaceService.findMatches(
+            in: sample,
+            query: "colour",
+            options: EditorFindOptions(caseSensitive: false, wholeWord: false, useRegex: false)
+        ).get()
+        #expect(ciMatches.count == 3) // colour, Colour, colourful
+
+        let csWholeMatches = try EditorFindReplaceService.findMatches(
+            in: sample,
+            query: "colour",
+            options: EditorFindOptions(caseSensitive: true, wholeWord: true, useRegex: false)
+        ).get()
+        #expect(csWholeMatches.count == 1)
+        #expect(csWholeMatches[0].matchedText == "colour")
+        #expect(csWholeMatches[0].line == 4)
+
+        // 2. LaTeX command whole-word boundary: `\section` matches `\section{...}` without `\subsection` or `\section*`
+        let sectionWhole = try EditorFindReplaceService.findMatches(
+            in: sample,
+            query: #"\section"#,
+            options: EditorFindOptions(caseSensitive: true, wholeWord: true, useRegex: false)
+        ).get()
+        #expect(sectionWhole.count == 1)
+        #expect(sectionWhole[0].line == 1)
+
+        // 3. Literal replacement treats `$` and `\` literally (safe for inline LaTeX math!)
+        let literalReplace = try EditorFindReplaceService.replaceAll(
+            in: "Value x = 1 and x = 2.",
+            query: "x",
+            replacement: #"$\alpha_1$"#,
+            options: EditorFindOptions(caseSensitive: true, wholeWord: true, useRegex: false)
+        ).get()
+        #expect(literalReplace.count == 2)
+        #expect(literalReplace.updatedSource == #"Value $\alpha_1$ = 1 and $\alpha_1$ = 2."#)
+
+        // 4. Regex search + capture-group template replacement
+        let regexReplace = try EditorFindReplaceService.replaceAll(
+            in: #"\textbf{alpha} and \textbf{beta}"#,
+            query: #"\\textbf\{([a-z]+)\}"#,
+            replacement: #"\emph{$1}"#,
+            options: EditorFindOptions(caseSensitive: true, wholeWord: false, useRegex: true)
+        ).get()
+        #expect(regexReplace.count == 2)
+        #expect(regexReplace.updatedSource == #"\emph{alpha} and \emph{beta}"#)
+
+        // 5. Invalid regular expression surfaces structured error instead of crashing
+        let invalidRegexResult = EditorFindReplaceService.findMatches(
+            in: sample,
+            query: "[unclosed",
+            options: EditorFindOptions(useRegex: true)
+        )
+        switch invalidRegexResult {
+        case .success:
+            Issue.record("Expected invalid regex failure")
+        case .failure(let err):
+            #expect(err.localizedDescription.contains("Invalid regular expression"))
+        }
+    }
+
+    @Test func ukEnglishSpellCheckerOrthographyMaskingAndSuggestions() {
+        #expect(SpellCheckLanguage.ukEnglish.rawValue == "en_GB")
+        #expect(SpellCheckLanguage.ukEnglish.displayName == "English (UK)")
+
+        let doc = #"""
+        \documentclass{article}
+        \usepackage{color}
+        \definecolor{accent}{gray}{0.5}
+        \begin{document}
+        % Comment with color and center should be ignored
+        \begin{center}
+        Our UK prose uses colour, behaviour, analyse, centre, theatre, defence, catalogue, modelling, travelling, aluminium, artefact, and grey cleanly in LaTeX and SyncTeX.
+        \end{center}
+        However, ``Color'' and behavior---analyze in the center of the theater with gray artifacts should be flagged!
+        Inline math $color_1 + center_2$ is masked.
+        \end{document}
+        """#
+
+        let issues = LaTeXSpellCheckService.scan(source: doc, language: .ukEnglish)
+        let flaggedWords = Set(issues.map(\.word))
+
+        // Valid UK spellings & technical LaTeX terms must NOT be flagged
+        for validUK in [
+            "colour", "behaviour", "analyse", "centre", "theatre", "defence",
+            "catalogue", "modelling", "travelling", "aluminium", "artefact", "grey",
+            "LaTeX", "SyncTeX"
+        ] {
+            #expect(!flaggedWords.contains(validUK), "Valid UK word '\(validUK)' should not be flagged")
+        }
+
+        // Non-prose `\usepackage{color}`, `\begin{center}`, `\definecolor{...}{gray}`, and `$color_1$` must be masked,
+        // while prose occurrences on line 9 ARE flagged with case-preserved UK English top suggestions!
+        let expectedUSFixes: [String: String] = [
+            "Color": "Colour",
+            "behavior": "behaviour",
+            "analyze": "analyse",
+            "center": "centre",
+            "theater": "theatre",
+            "gray": "grey",
+            "artifacts": "artefacts"
+        ]
+
+        for (usWord, ukSuggestion) in expectedUSFixes {
+            let matching = issues.filter { $0.word == usWord }
+            #expect(matching.count == 1, "Expected exactly 1 prose match for '\(usWord)', got \(matching.count)")
+            if let hit = matching.first {
+                #expect(hit.line == 9)
+                #expect(hit.language == .ukEnglish)
+                #expect(hit.suggestions.first == ukSuggestion)
+            }
+        }
+    }
+
+    @Test @MainActor func documentViewModelFindReplaceAndSpellCheckWorkflows() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPFindSpellTests-\(UUID().uuidString)", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPFindSpellTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        vm.autoCompileEnabled = false
+
+        // Default out-of-the-box spellcheck state: enabled & pinned to UK English
+        #expect(vm.proseSpellCheckEnabled == true)
+        #expect(vm.spellCheckLanguage == .ukEnglish)
+
+        vm.sourceText = """
+        \\documentclass{article}
+        \\begin{document}
+        The color metric and color gradient measure domainwordx behavior.
+        \\end{document}
+        """
+        vm.managedBibContent = """
+        @article{smith2025,
+          author = {Smith, Jane},
+          title = {Optimization in Practice},
+          year = {2025}
+        }
+        """
+
+        // 1. Open UK Spell Checker bar -> detects `color` (x2), `domainwordx`, and `behavior` immediately
+        vm.openSpellCheckerBar()
+        #expect(vm.editorBarMode == .spellCheck)
+        #expect(vm.spellingIssues.filter { $0.word == "color" }.count == 2)
+        #expect(vm.spellingIssues.contains(where: { $0.word == "behavior" }))
+        #expect(vm.spellingIssues.contains(where: { $0.word == "domainwordx" }))
+
+        // Replace All spelling occurrences for `color` -> `colour`
+        let replacedColors = vm.replaceAllSpellingOccurrences(word: "color", with: "colour")
+        #expect(replacedColors == 2)
+        #expect(vm.sourceText.contains("The colour metric and colour gradient"))
+        #expect(!vm.spellingIssues.contains(where: { $0.word == "color" }))
+
+        // Learn custom word into UK dictionary & verify persistence across ViewModel reload
+        vm.learnSpellingWord("domainwordx")
+        #expect(!vm.spellingIssues.contains(where: { $0.word == "domainwordx" }))
+        #expect(vm.learnedSpellingWordsList == ["domainwordx"])
+
+        let vmReloaded = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        #expect(vmReloaded.learnedSpellingWordsList == ["domainwordx"])
+
+        vm.unlearnSpellingWord("domainwordx")
+        #expect(vm.spellingIssues.contains(where: { $0.word == "domainwordx" }))
+
+        // 2. Find & Replace workflows on `.tex` and `.bib` buffers
+        vm.currentEditorSelectionText = "colour"
+        vm.openFindBar(withReplace: true, seedFromSelection: true)
+        #expect(vm.editorBarMode == .findAndReplace)
+        #expect(vm.findQuery == "colour")
+        #expect(vm.findMatches.count == 2)
+        #expect(vm.activeFindMatchIndex == 0)
+
+        vm.findNextMatch()
+        #expect(vm.activeFindMatchIndex == 1)
+        vm.findPreviousMatch()
+        #expect(vm.activeFindMatchIndex == 0)
+
+        vm.replaceQuery = "spectral colour"
+        #expect(vm.replaceCurrentFindMatch() == true)
+        #expect(vm.sourceText.contains("The spectral colour metric and colour gradient"))
+
+        // Switch active buffer to `.bib` and run Replace All
+        vm.activeEditorTarget = .bib
+        vm.findQuery = "2025"
+        vm.replaceQuery = "2026"
+        #expect(vm.findMatches.count == 2)
+        #expect(vm.replaceAllFindMatches() == 2)
+        #expect(vm.managedBibContent.contains("smith2026"))
+        #expect(vm.managedBibContent.contains("year = {2026}"))
+
+        // 3. Render EditorFindSpellBarView in Find, Replace, and SpellCheck modes
+        for barMode in [EditorBarMode.find, .findAndReplace, .spellCheck] {
+            vm.editorBarMode = barMode
+            let barView = EditorFindSpellBarView(viewModel: vm)
+            let host = NSHostingView(rootView: barView)
+            host.frame = NSRect(x: 0, y: 0, width: 820, height: 80)
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize.height > 28)
+        }
+    }
+
+    @Test func spellCheckerIgnoresValidLaTeXCommandsKeywordsAndSpecifiers() {
+        let complexLaTeX = #"""
+        \documentclass[11pt,a4paper]{article}
+        \usepackage[dvipsnames]{xcolor}
+        \begin{document}
+        \pagestyle{fancy}
+        \pagenumbering{roman}
+        \setlength{\parindent}{0pt}
+        \newcommand{\custommacro}[1]{nonexistentmacrotoken #1}
+        \def\rawhelper{internalrawtoken}
+        \makeatletter
+        \def\@internal@hook{atlettertoken}
+        \makeatother
+
+        % Inline code, paths, emails, hyperlinks, colors, SI units, chemistry & accents
+        Inline identifier \texttt{\textbackslash l\_card\_border\_bool} and \path{figures/raw_plot_v2.pdf} and contact janedoe@stanford.edu.
+        Link \href{https://example.com/color/gray}{valid British colour link} and \href{https://example.com/slug}{mispelledlinktext}.
+        Colour macros \color{gray} and \textcolor{gray}{valid grey prose} versus \textcolor{citeblue}{recieve} and \fcolorbox{red!60}{gray!10}{clean box}.
+        Units \qty{450}{ms}, \qtyrange{10}{20}{kHz}, \SI{9.81}{m.s^{-2}}, \unit{kPa}, and reaction \ce{HCl + NaOH -> NaCl + H2O}.
+        Accented names Schr\"{o}dinger, G\"{o}del, Erd\H{o}s, Poincar\'{e}, na\"{i}ve, and fa\c{c}ade.
+        Custom key-value options \RenderCard[title={Card}, color={teal!75!black}, border=false]{Card prose is clean.}
+        Foreign quote \foreignlanguage{french}{Bonjour tout le monde}.
+
+        \begin{minipage}[t]{0.48\textwidth}
+        \begin{tabular}{@{}lcr@{}}
+        \toprule
+        \multicolumn{2}{|c|}{Header Title} & Value \\
+        \cmidrule(lr){1-2}
+        \multirow{2}{*}{Group} & Alpha & 1.0 \\
+        \bottomrule
+        \end{tabular}
+        \end{minipage}
+
+        \begin{tabularx}{\textwidth}{@{}lXr@{}}
+        Left & Middle prose with clearrtypo & Right \\
+        \end{tabularx}
+        \end{document}
+        Trailing scratch notes after end document with color and badwordafterend should be ignored.
+        """#
+
+        let masked = LaTeXSpellCheckService.maskedProseString(from: complexLaTeX)
+        #expect((masked as NSString).length == (complexLaTeX as NSString).length)
+
+        let issues = LaTeXSpellCheckService.scan(source: complexLaTeX, language: .ukEnglish)
+        let flaggedWords = Set(issues.map(\.word))
+
+        // 1. None of the LaTeX command names, arguments, column specs, color names, units, chemistry, accents, or code tokens may be flagged
+        let mustIgnoreLaTeXTokens = [
+            "fancy", "roman", "parindent", "nonexistentmacrotoken", "internalrawtoken", "atlettertoken",
+            "textbackslash", "bool", "janedoe", "stanford",
+            "gray", "citeblue", "ms", "kHz", "kPa", "HCl", "NaOH", "NaCl",
+            "Schr", "dinger", "Erd", "Poincar", "fa", "ade",
+            "teal", "Bonjour", "tout", "monde",
+            "textwidth", "lcr", "lr", "lXr",
+            "badwordafterend"
+        ]
+        for token in mustIgnoreLaTeXTokens {
+            #expect(!flaggedWords.contains(token), "Valid LaTeX token/argument '\(token)' should be ignored by spellchecker")
+        }
+
+        // 2. Real prose typos inside link text, \textcolor{...}{prose}, and table cells MUST still be caught with accurate ranges!
+        #expect(flaggedWords.contains("mispelledlinktext"))
+        #expect(flaggedWords.contains("recieve"))
+        #expect(flaggedWords.contains("clearrtypo"))
+        for issue in issues {
+            let sliced = (complexLaTeX as NSString).substring(with: issue.nsRange)
+            #expect(sliced == issue.word)
+        }
+
+        // 3. Built-in default LaTeX3 showcase template must produce 0 false-positive spelling errors
+        let defaultIssues = LaTeXSpellCheckService.scan(
+            source: LaTeXCatalog.defaultTemplate.content,
+            language: .ukEnglish
+        )
+        #expect(defaultIssues.isEmpty, "Expected 0 spelling issues in default LaTeX3 template, got: \(defaultIssues.map(\.word))")
+    }
+
+    @Test func spellCheckerChecksFreeTextInsideTitleAndLaTeXControls() {
+        let doc = #"""
+        \documentclass[11pt,a4paper]{article}
+        \usepackage[dvipsnames]{xcolor}
+        \newtheorem{thm}{Main Theorm}[section]
+        %\title{CommentedOutTypppoShouldBeIgnored}
+        \title[Short Disertation]{\textbf{Modern \LaTeX3 Color Architecture}\\[4pt] Powered by \texttt{expl3_ident} and Algorthms}
+        \subtitle{Empircal Evaluation}
+        \thanks{Supported by Resarch Grant 42.}
+        \keywords{typesetting, optimzation}
+        \lhead{Runing Header}
+        \begin{abstract}
+        Preamble abstrct free text before begin document.
+        \end{abstract}
+        \begin{document}
+        \maketitle
+        \section[Toc Secton]{Introductory Secton}
+        \begin{thm}[Convergnce Bound]
+        Theorem body with \emph{emphsis} and \footnote{Footnotee typo}.
+        \end{thm}
+        \begin{figure}[htbp]
+          \caption[Short Captin]{Detailed Figure Captin}
+        \end{figure}
+        \captionof{table}{Standalone Tabl Caption}
+        \RenderCard[title={Fourir Card}, color={teal!75!black}]{Body text.}
+        \end{document}
+        """#
+
+        let issues = LaTeXSpellCheckService.scan(source: doc, language: .ukEnglish)
+        let flaggedWords = Set(issues.map(\.word))
+
+        // Every free-text typo / US spelling inside preamble & body LaTeX controls MUST be caught
+        let expectedCaught = [
+            "Theorm",
+            "Disertation", "Color", "Algorthms",
+            "Empircal",
+            "Resarch",
+            "optimzation",
+            "Runing",
+            "abstrct",
+            "Secton",
+            "Convergnce", "emphsis", "Footnotee",
+            "Captin",
+            "Tabl",
+            "Fourir"
+        ]
+        for word in expectedCaught {
+            #expect(flaggedWords.contains(word), "Expected free-text typo '\(word)' inside LaTeX control to be flagged")
+        }
+
+        // Meanwhile LaTeX commands, package/option keywords, commented titles, and \texttt code inside \title remain ignored
+        let expectedIgnored = [
+            "CommentedOutTypppoShouldBeIgnored",
+            "dvipsnames", "xcolor", "thm", "expl3_ident",
+            "maketitle", "htbp", "table", "teal"
+        ]
+        for token in expectedIgnored {
+            #expect(!flaggedWords.contains(token), "Expected LaTeX token '\(token)' to remain ignored")
+        }
+
+        // Verify exact NSRange alignment for free text inside \title{...}
+        for issue in issues {
+            let slice = (doc as NSString).substring(with: issue.nsRange)
+            #expect(slice == issue.word)
+        }
     }
 }

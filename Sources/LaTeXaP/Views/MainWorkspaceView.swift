@@ -1482,25 +1482,84 @@ public struct MainWorkspaceView: View {
 
                 Spacer(minLength: 6)
 
-                if viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty {
+                Button {
+                    if viewModel.editorBarMode == .find || viewModel.editorBarMode == .findAndReplace {
+                        viewModel.closeEditorBar()
+                    } else {
+                        viewModel.openFindBar(withReplace: false)
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 10))
+                        Text(
+                            (viewModel.editorBarMode == .find || viewModel.editorBarMode == .findAndReplace) && !viewModel.findMatches.isEmpty
+                                ? "Find (\(viewModel.findMatches.count))"
+                                : "Find"
+                        )
+                        .font(.system(size: 10, weight: .medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        (viewModel.editorBarMode == .find || viewModel.editorBarMode == .findAndReplace)
+                            ? Color.accentColor.opacity(0.18)
+                            : Color.secondary.opacity(0.09)
+                    )
+                    .foregroundStyle(
+                        (viewModel.editorBarMode == .find || viewModel.editorBarMode == .findAndReplace)
+                            ? Color.accentColor
+                            : .secondary
+                    )
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Find & Replace in Editor (⌘F / ⌥⌘F)")
+                .accessibilityLabel("Find and Replace in Editor")
+
+                if !isEditingBib {
+                    let hasIssues = viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty
+                    let isSpellBarOpen = viewModel.editorBarMode == .spellCheck
                     Button {
-                        uiState.selectedRibbonTab = .review
-                        uiState.isRibbonCollapsed = false
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "textformat.abc")
-                                .font(.system(size: 10))
-                            Text("\(viewModel.spellingIssues.count) spelling")
-                                .font(.system(size: 10, weight: .medium))
+                        if isSpellBarOpen {
+                            viewModel.closeEditorBar()
+                        } else {
+                            viewModel.openSpellCheckerBar()
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.16))
-                        .foregroundStyle(.orange)
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: viewModel.proseSpellCheckEnabled ? "textformat.abc" : "textformat.abc.dottedunderline")
+                                .font(.system(size: 10))
+                            Text(
+                                !viewModel.proseSpellCheckEnabled
+                                    ? "\(viewModel.spellCheckLanguage.shortBadge) Off"
+                                    : hasIssues
+                                        ? "\(viewModel.spellCheckLanguage.shortBadge) • \(viewModel.spellingIssues.count)"
+                                        : "\(viewModel.spellCheckLanguage.shortBadge) ✓"
+                            )
+                            .font(.system(size: 10, weight: .medium))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            isSpellBarOpen
+                                ? Color.accentColor.opacity(0.18)
+                                : hasIssues
+                                    ? Color.orange.opacity(0.16)
+                                    : Color.secondary.opacity(0.09)
+                        )
+                        .foregroundStyle(
+                            isSpellBarOpen
+                                ? Color.accentColor
+                                : hasIssues
+                                    ? .orange
+                                    : .secondary
+                        )
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("Prose spelling suggestions available — right-click underlined words or manage in Review tab")
+                    .help("\(viewModel.spellCheckLanguage.displayName) Prose Spell Checker — click to inspect issues & suggestions (⇧⌘;)")
+                    .accessibilityLabel("\(viewModel.spellCheckLanguage.displayName) Spell Checker")
                 }
 
                 Text("Ln \(viewModel.cursorLine)")
@@ -1515,11 +1574,15 @@ public struct MainWorkspaceView: View {
 
             Divider()
 
+            EditorFindSpellBarView(viewModel: viewModel)
+
             LaTeXCodeEditorView(
                 text: activeTextBinding,
                 cursorLine: $viewModel.cursorLine,
                 jumpToLineRequest: $viewModel.jumpToLineRequest,
                 pendingInsertion: $viewModel.pendingEditorInsertion,
+                pendingReplacement: $viewModel.pendingEditorReplacement,
+                pendingFocusRange: $viewModel.pendingEditorFocusRange,
                 diagnostics: isEditingBib ? [] : viewModel.diagnostics,
                 fontSize: viewModel.editorFontSize,
                 fontName: viewModel.editorFontName,
@@ -1527,6 +1590,18 @@ public struct MainWorkspaceView: View {
                 bibEntries: viewModel.bibEntries,
                 spellingIssues: isEditingBib ? [] : viewModel.spellingIssues,
                 spellCheckEnabled: !isEditingBib && viewModel.proseSpellCheckEnabled,
+                activeSpellingIssueRange: (!isEditingBib && viewModel.editorBarMode == .spellCheck)
+                    ? {
+                        let idx = viewModel.activeSpellingIssueIndex ?? 0
+                        return (idx >= 0 && idx < viewModel.spellingIssues.count) ? viewModel.spellingIssues[idx].nsRange : nil
+                    }()
+                    : nil,
+                findMatches: (viewModel.editorBarMode == .find || viewModel.editorBarMode == .findAndReplace)
+                    ? viewModel.findMatches
+                    : [],
+                activeFindMatchIndex: (viewModel.editorBarMode == .find || viewModel.editorBarMode == .findAndReplace)
+                    ? viewModel.activeFindMatchIndex
+                    : nil,
                 editorTheme: viewModel.editorTheme,
                 lightBackground: viewModel.useLightEditorBackground,
                 onDropImageFile: { droppedURL in
@@ -1544,8 +1619,30 @@ public struct MainWorkspaceView: View {
                 onApplySpellingFix: { issue, replacement in
                     viewModel.applySpellingSuggestion(issue, replacement: replacement)
                 },
+                onReplaceAllSpellingWord: { word, replacement in
+                    viewModel.replaceAllSpellingOccurrences(word: word, with: replacement)
+                },
                 onIgnoreSpellingWord: { word in
                     viewModel.ignoreSpellingWord(word)
+                },
+                onLearnSpellingWord: { word in
+                    viewModel.learnSpellingWord(word)
+                },
+                onSelectionContextChange: { selectedText, location in
+                    viewModel.currentEditorSelectionText = selectedText
+                    viewModel.currentEditorSelectionLocation = location
+                },
+                onOpenFindBar: { withReplace in
+                    viewModel.openFindBar(withReplace: withReplace)
+                },
+                onFindNext: {
+                    viewModel.findNextMatch()
+                },
+                onFindPrevious: {
+                    viewModel.findPreviousMatch()
+                },
+                onUseSelectionForFind: {
+                    viewModel.useSelectionForFind()
                 }
             )
         }

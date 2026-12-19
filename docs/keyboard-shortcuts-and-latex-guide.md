@@ -32,11 +32,20 @@
 | **Paste Clipboard Image as Figure** | `⌘V` *(with image on clipboard)* | `Ctrl+V` *(with image on clipboard)* | Code Editor |
 | **Accept Autocomplete / Ghost Text** | `Tab` or `Return` | `Tab` or `Enter` | Code Editor |
 
+### Editing, Find & Replace, and UK English Spell Checker
+| Action | macOS Shortcut | Windows Shortcut | Ribbon / Editor Location |
+| :--- | :--- | :--- | :--- |
+| **Find in Editor (`.tex` / `.bib`)** | `⌘F` | `Ctrl+F` | **Home → Find** & Editor Header `Find` |
+| **Find and Replace in Editor** | `⌥⌘F` | `Ctrl+H` | **Home → Replace** |
+| **Find Next / Previous Match** | `⌘G` / `⌥⌘G` *(or `Return` / `⇧Return`)* | `F3` / `Shift+F3` *(or `Enter` / `Shift+Enter`)* | Editor Find Bar `▼ / ▲` |
+| **Use Selection for Find** | `⌘E` | — *(auto-seeds on `Ctrl+F`)* | **Edit → Use Selection for Find** |
+| **Open UK English Spell Checker Bar** | `⇧⌘;` | `Ctrl+Shift+;` | **Home → Spelling (UK)** / Editor `EN-GB` Pill |
+| **Toggle UK English Prose Spellcheck** | `⌥⌘;` | `Ctrl+Alt+;` | **Review & GitHub → Spellcheck (UK)** |
+
 ### View, Typography, Proofing & GitHub
 | Action | macOS Shortcut | Windows Shortcut | Ribbon Location |
 | :--- | :--- | :--- | :--- |
 | **Toggle Diagnostics & Log Drawer** | `⇧⌘L` | — *(Status Bar / Ribbon)* | **Review & GitHub → Diagnostics** |
-| **Toggle Prose Spellcheck** | `⌥⌘;` | — | **Review & GitHub → Spellcheck** |
 | **Open Font Manager** | `⇧⌘F` | — | **Design → Font Manager** |
 | **Increase / Decrease Editor Font Size** | `⌘+` / `⌘-` | — *(Design → Size + / −)* | **Design → Size + / Size −** |
 | **Zoom In / Zoom Out PDF Preview** | `⌥⌘+` / `⌥⌘-` *(or Trackpad Pinch)* | — *(Status Bar `− / +`)* | **View → Zoom In / Out** & Status Bar |

@@ -1254,3 +1254,423 @@ body,
   background: var(--bg-app);
   flex-shrink: 0;
 }
+
+/* ==========================================================================
+   Editor Pane Find & Replace + English (UK) Spell Checker Bar & Overlays
+   ========================================================================== */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.pane-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-app);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .pane-chip-btn:hover {
+    color: var(--text-main);
+    border-color: var(--brand-primary);
+  }
+}
+
+.pane-chip-btn:focus-visible,
+.find-icon-btn:focus-visible,
+.find-opt-toggle:focus-visible,
+.find-mode-switch-btn:focus-visible,
+.spell-word-pill:focus-visible,
+.spell-context-item:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}
+
+.pane-chip-btn.is-active {
+  background: rgba(79, 70, 229, 0.16);
+  color: var(--brand-primary);
+  border-color: var(--brand-primary);
+}
+
+.pane-chip-btn.is-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.editor-find-spell-bar {
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-color);
+  padding: 6px 10px;
+}
+
+.find-bar-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.find-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.find-indent-spacer {
+  width: 24px;
+  flex-shrink: 0;
+}
+
+.find-bar-spacer {
+  flex: 1;
+  min-width: 4px;
+}
+
+.find-input-shell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 170px;
+  max-width: 270px;
+  flex: 1;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-app);
+}
+
+.find-input-shell:focus-within {
+  border-color: var(--brand-primary);
+}
+
+.find-input-shell.has-error {
+  border-color: #ef4444;
+}
+
+.find-input-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.find-text-input {
+  flex: 1;
+  min-width: 60px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-main);
+  font-family: "Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, monospace;
+  font-size: 12px;
+}
+
+.find-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.find-options-group,
+.find-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.find-opt-toggle {
+  min-inline-size: 26px;
+  min-block-size: 24px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-app);
+  color: var(--text-muted);
+  font-family: "Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.find-opt-toggle[aria-pressed="true"] {
+  background: rgba(79, 70, 229, 0.22);
+  color: var(--text-main);
+  border-color: var(--brand-primary);
+  box-shadow: inset 0 0 0 1px var(--brand-primary);
+}
+
+.find-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 2px;
+  border-radius: 5px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-app);
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.find-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.find-match-status {
+  font-size: 11px;
+  font-family: "Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, monospace;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+.find-replace-feedback {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.find-error-banner {
+  font-size: 11px;
+  color: #ef4444;
+  padding-left: 30px;
+}
+
+.find-mode-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-app);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.spell-bar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--brand-primary);
+}
+
+.spell-lang-select {
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-app);
+  padding: 2px 6px;
+}
+
+.spell-word-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 24px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  background: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
+  font-family: "Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, monospace;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.spell-word-pill span {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.spell-arrow {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.spell-suggestions-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  max-width: 360px;
+}
+
+.spell-clean-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.spell-ok-icon {
+  color: #10b981;
+  flex-shrink: 0;
+}
+
+.spell-dict-dropdown-wrap {
+  position: relative;
+}
+
+.spell-dict-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 120;
+  width: 260px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+}
+
+.spell-dict-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.spell-dict-empty {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin: 0;
+  line-height: 1.4;
+}
+
+.spell-dict-lists {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.spell-dict-section-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.spell-dict-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 0;
+  font-size: 11.5px;
+}
+
+/* CodeMirror Find Match & English (UK) Spelling Decorations */
+.cm-find-match {
+  background-color: rgba(250, 204, 21, 0.30);
+  border-radius: 2px;
+}
+
+.cm-find-match-active {
+  background-color: rgba(249, 115, 22, 0.52);
+  outline: 1px solid rgba(249, 115, 22, 0.85);
+  border-radius: 2px;
+}
+
+.cm-spell-error {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #ef4444;
+  text-underline-offset: 3px;
+}
+
+.cm-spell-error-active {
+  background-color: rgba(239, 68, 68, 0.22);
+  border-radius: 2px;
+}
+
+/* Right-click UK English Spelling Context Menu */
+.spell-context-menu {
+  position: fixed;
+  z-index: 160;
+  min-width: 235px;
+  max-width: 300px;
+  padding: 5px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.spell-context-header {
+  padding: 4px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 2px;
+}
+
+.spell-context-empty {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.spell-context-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .spell-context-item:hover {
+    background: rgba(79, 70, 229, 0.18);
+  }
+}
+
+.spell-context-divider {
+  height: 1px;
+  border-top: 1px solid var(--border-color);
+  margin: 3px 0;
+}

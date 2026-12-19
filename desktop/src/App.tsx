@@ -28,10 +28,13 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Replace,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   Sparkles,
+  SpellCheck,
   Sun,
   Table2,
   Terminal,
@@ -41,6 +44,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { EditorFindSpellBar } from "./components/EditorFindSpellBar";
 import {
   LaTeXEditor,
   type ClipboardImagePaste,
@@ -70,11 +74,25 @@ import {
   parseBibEntries,
 } from "./utils/academic";
 import {
+  buildReplaceAllItems,
+  findMatchesInText,
+  nearestMatchIndex,
+  resolveReplacementString,
+} from "./utils/findReplace";
+import {
+  ensureUkSpellCheckerLoaded,
+  scanProseSpelling,
+} from "./utils/spellcheck";
+import {
   EDITOR_THEME_OPTIONS,
+  SPELLCHECK_LANGUAGES,
   type AcademicProjectDescriptor,
   type CommitSyncResponse,
   type CompileResult,
   type ConnectRepoResponse,
+  type EditorBarMode,
+  type EditorFindOptions,
+  type EditorReplacementItem,
   type EditorThemeId,
   type EngineInfo,
   type GitCommitRecord,
@@ -85,6 +103,8 @@ import {
   type ManagedFont,
   type ProjectFilesPayload,
   type ReleaseUpdateInfo,
+  type SpellCheckLanguageId,
+  type SpellingIssue,
   type SyncTeXBox,
 } from "./types";
 
@@ -111,6 +131,10 @@ type ActiveModal =
 
 const REPO_STORAGE_KEY = "latexap.desktop.activeRepo";
 const EDITOR_THEME_STORAGE_KEY = "latexap.desktop.editorTheme";
+const SPELL_ENABLED_STORAGE_KEY = "latexap.desktop.spellEnabled";
+const SPELL_LANG_STORAGE_KEY = "latexap.desktop.spellLanguage";
+const SPELL_LEARNED_STORAGE_KEY = "latexap.desktop.learnedWords";
+const SPELL_IGNORED_STORAGE_KEY = "latexap.desktop.ignoredWords";
 
 export default function App() {
   const [source, setSource] = useState<string>(STARTER_TEMPLATES[1].content);
@@ -201,7 +225,363 @@ export default function App() {
     text: string;
     seq: number;
   } | null>(null);
+  const [replaceRequest, setReplaceRequest] = useState<{
+    items: EditorReplacementItem[];
+    selectAfter?: { from: number; to: number } | null;
+    seq: number;
+  } | null>(null);
+  const [focusRangeRequest, setFocusRangeRequest] = useState<{
+    from: number;
+    to: number;
+    seq: number;
+  } | null>(null);
   const [highlightBox, setHighlightBox] = useState<SyncTeXBox | null>(null);
+
+  // Editor Find & Replace + UK English Spell Checker state
+  const [editorBarMode, setEditorBarMode] = useState<EditorBarMode>(null);
+  const [findQuery, setFindQuery] = useState<string>("");
+  const [replaceQuery, setReplaceQuery] = useState<string>("");
+  const [findOptions, setFindOptions] = useState<EditorFindOptions>({
+    caseSensitive: false,
+    wholeWord: false,
+    useRegex: false,
+  });
+  const [activeFindIndex, setActiveFindIndex] = useState<number | null>(null);
+  const [findStatus, setFindStatus] = useState<string | null>(null);
+  const [focusFindSeq, setFocusFindSeq] = useState<number>(0);
+  const editorSelectionRef = useRef<{ text: string; offset: number }>({
+    text: "",
+    offset: 0,
+  });
+
+  const [spellDictReady, setSpellDictReady] = useState<boolean>(false);
+  const [spellEnabled, setSpellEnabled] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem(SPELL_ENABLED_STORAGE_KEY);
+      return stored === null ? true : stored === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [spellLanguage, setSpellLanguage] = useState<SpellCheckLanguageId>(() => {
+    try {
+      const stored = localStorage.getItem(SPELL_LANG_STORAGE_KEY);
+      if (stored && SPELLCHECK_LANGUAGES.some((l) => l.id === stored)) {
+        return stored as SpellCheckLanguageId;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return "en_GB";
+  });
+  const [learnedWords, setLearnedWords] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(SPELL_LEARNED_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [ignoredWords, setIgnoredWords] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(SPELL_IGNORED_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeSpellingIndex, setActiveSpellingIndex] = useState<number | null>(
+    null
+  );
+
+  useEffect(() => {
+    void ensureUkSpellCheckerLoaded().then(() => setSpellDictReady(true));
+  }, []);
+
+  const handleToggleSpellEnabled = useCallback((next: boolean) => {
+    setSpellEnabled(next);
+    try {
+      localStorage.setItem(SPELL_ENABLED_STORAGE_KEY, String(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleChangeSpellLanguage = useCallback((lang: SpellCheckLanguageId) => {
+    setSpellLanguage(lang);
+    try {
+      localStorage.setItem(SPELL_LANG_STORAGE_KEY, lang);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const activeBufferText = activeEditorTarget === "bib" ? bibContent : source;
+
+  const findResult = useMemo(() => {
+    if (
+      (editorBarMode !== "find" && editorBarMode !== "findAndReplace") ||
+      !findQuery
+    ) {
+      return { matches: [], error: null };
+    }
+    return findMatchesInText(activeBufferText, findQuery, findOptions);
+  }, [editorBarMode, findQuery, findOptions, activeBufferText]);
+
+  useEffect(() => {
+    if (findResult.matches.length === 0) {
+      setActiveFindIndex(null);
+      return;
+    }
+    setActiveFindIndex((prev) => {
+      if (prev != null && prev >= 0 && prev < findResult.matches.length) {
+        return prev;
+      }
+      return nearestMatchIndex(
+        editorSelectionRef.current.offset,
+        findResult.matches
+      );
+    });
+  }, [findResult.matches]);
+
+  const spellingIssues = useMemo<SpellingIssue[]>(() => {
+    if (!spellEnabled) return [];
+    void spellDictReady;
+    return scanProseSpelling(source, {
+      language: spellLanguage,
+      ignoredWords,
+      learnedWords,
+    });
+  }, [
+    source,
+    spellEnabled,
+    spellLanguage,
+    ignoredWords,
+    learnedWords,
+    spellDictReady,
+  ]);
+
+  useEffect(() => {
+    if (spellingIssues.length === 0) {
+      setActiveSpellingIndex(null);
+      return;
+    }
+    setActiveSpellingIndex((prev) => {
+      if (prev != null && prev >= 0 && prev < spellingIssues.length) {
+        return prev;
+      }
+      const next = spellingIssues.findIndex(
+        (i) => i.from >= editorSelectionRef.current.offset
+      );
+      return next >= 0 ? next : 0;
+    });
+  }, [spellingIssues]);
+
+  const focusEditorRange = useCallback((from: number, to: number) => {
+    setFocusRangeRequest((prev) => ({
+      from,
+      to,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, []);
+
+  const openFindBar = useCallback((withReplace: boolean) => {
+    const sel = editorSelectionRef.current.text.trim();
+    if (sel && !sel.includes("\n") && sel.length <= 160) {
+      setFindQuery(sel);
+    }
+    setFindStatus(null);
+    setEditorBarMode(withReplace ? "findAndReplace" : "find");
+    setFocusFindSeq((s) => s + 1);
+  }, []);
+
+  const openSpellCheckerBar = useCallback(() => {
+    setActiveEditorTarget("tex");
+    if (!spellEnabled) {
+      handleToggleSpellEnabled(true);
+    }
+    setEditorBarMode("spellCheck");
+  }, [spellEnabled, handleToggleSpellEnabled]);
+
+  const handleFindNext = useCallback(() => {
+    if (findResult.matches.length === 0) return;
+    const nextIdx =
+      activeFindIndex != null
+        ? (activeFindIndex + 1) % findResult.matches.length
+        : nearestMatchIndex(
+            editorSelectionRef.current.offset,
+            findResult.matches
+          ) ?? 0;
+    setActiveFindIndex(nextIdx);
+    const m = findResult.matches[nextIdx];
+    focusEditorRange(m.from, m.to);
+  }, [findResult.matches, activeFindIndex, focusEditorRange]);
+
+  const handleFindPrev = useCallback(() => {
+    if (findResult.matches.length === 0) return;
+    const prevIdx =
+      activeFindIndex != null
+        ? (activeFindIndex - 1 + findResult.matches.length) %
+          findResult.matches.length
+        : Math.max(0, findResult.matches.length - 1);
+    setActiveFindIndex(prevIdx);
+    const m = findResult.matches[prevIdx];
+    focusEditorRange(m.from, m.to);
+  }, [findResult.matches, activeFindIndex, focusEditorRange]);
+
+  const handleReplaceCurrent = useCallback(() => {
+    if (findResult.matches.length === 0) return;
+    const idx =
+      activeFindIndex != null && activeFindIndex < findResult.matches.length
+        ? activeFindIndex
+        : 0;
+    const target = findResult.matches[idx];
+    const resolved = resolveReplacementString(
+      target,
+      findQuery,
+      replaceQuery,
+      findOptions
+    );
+    const afterTo = target.from + resolved.length;
+    setReplaceRequest((prev) => ({
+      items: [{ from: target.from, to: target.to, insert: resolved }],
+      selectAfter: { from: target.from, to: afterTo },
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    editorSelectionRef.current.offset = afterTo;
+    setFindStatus("Replaced 1 match");
+  }, [
+    findResult.matches,
+    activeFindIndex,
+    findQuery,
+    replaceQuery,
+    findOptions,
+  ]);
+
+  const handleReplaceAll = useCallback(() => {
+    if (!findQuery) return;
+    const { items, error } = buildReplaceAllItems(
+      activeBufferText,
+      findQuery,
+      replaceQuery,
+      findOptions
+    );
+    if (error || items.length === 0) {
+      setFindStatus("0 matches replaced");
+      return;
+    }
+    setReplaceRequest((prev) => ({
+      items,
+      selectAfter: null,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    setFindStatus(
+      `Replaced ${items.length} match${items.length === 1 ? "" : "es"}`
+    );
+  }, [activeBufferText, findQuery, replaceQuery, findOptions]);
+
+  const handleSpellNext = useCallback(() => {
+    if (spellingIssues.length === 0) return;
+    const next = ((activeSpellingIndex ?? -1) + 1) % spellingIssues.length;
+    setActiveSpellingIndex(next);
+    focusEditorRange(spellingIssues[next].from, spellingIssues[next].to);
+  }, [spellingIssues, activeSpellingIndex, focusEditorRange]);
+
+  const handleSpellPrev = useCallback(() => {
+    if (spellingIssues.length === 0) return;
+    const cur = activeSpellingIndex ?? 0;
+    const prev = (cur - 1 + spellingIssues.length) % spellingIssues.length;
+    setActiveSpellingIndex(prev);
+    focusEditorRange(spellingIssues[prev].from, spellingIssues[prev].to);
+  }, [spellingIssues, activeSpellingIndex, focusEditorRange]);
+
+  const handleApplySpellingFix = useCallback(
+    (issue: SpellingIssue, replacement: string) => {
+      if (activeEditorTarget !== "tex") {
+        setActiveEditorTarget("tex");
+      }
+      const afterTo = issue.from + replacement.length;
+      setReplaceRequest((prev) => ({
+        items: [{ from: issue.from, to: issue.to, insert: replacement }],
+        selectAfter: { from: issue.from, to: afterTo },
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      editorSelectionRef.current.offset = afterTo;
+    },
+    [activeEditorTarget]
+  );
+
+  const handleReplaceAllSpellingWord = useCallback(
+    (word: string, replacement: string) => {
+      const matching = spellingIssues.filter((i) => i.word === word);
+      if (matching.length === 0) return;
+      if (activeEditorTarget !== "tex") {
+        setActiveEditorTarget("tex");
+      }
+      setReplaceRequest((prev) => ({
+        items: matching.map((i) => ({
+          from: i.from,
+          to: i.to,
+          insert: replacement,
+        })),
+        selectAfter: null,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    [spellingIssues, activeEditorTarget]
+  );
+
+  const handleIgnoreWord = useCallback((word: string) => {
+    const clean = word.trim();
+    if (!clean) return;
+    setIgnoredWords((prev) => {
+      const next = Array.from(new Set([...prev, clean])).sort();
+      try {
+        localStorage.setItem(SPELL_IGNORED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUnignoreWord = useCallback((word: string) => {
+    setIgnoredWords((prev) => {
+      const next = prev.filter((w) => w !== word);
+      try {
+        localStorage.setItem(SPELL_IGNORED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleLearnWord = useCallback((word: string) => {
+    const clean = word.trim();
+    if (!clean) return;
+    setLearnedWords((prev) => {
+      const next = Array.from(new Set([...prev, clean])).sort();
+      try {
+        localStorage.setItem(SPELL_LEARNED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUnlearnWord = useCallback((word: string) => {
+    setLearnedWords((prev) => {
+      const next = prev.filter((w) => w !== word);
+      try {
+        localStorage.setItem(SPELL_LEARNED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const compileTimerRef = useRef<number | null>(null);
   const compileReqIdRef = useRef<number>(0);
@@ -770,6 +1150,18 @@ export default function App() {
       } else if (key === "j" && e.shiftKey) {
         e.preventDefault();
         void handleForwardSync();
+      } else if (key === "f" && !e.shiftKey) {
+        e.preventDefault();
+        openFindBar(e.altKey);
+      } else if (key === "h" && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        openFindBar(true);
+      } else if (key === ";" && e.altKey) {
+        e.preventDefault();
+        handleToggleSpellEnabled(!spellEnabled);
+      } else if ((key === ";" || key === ":") && e.shiftKey) {
+        e.preventDefault();
+        openSpellCheckerBar();
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -783,6 +1175,10 @@ export default function App() {
     handleSyncRepo,
     handleOpenHistory,
     handleForwardSync,
+    openFindBar,
+    openSpellCheckerBar,
+    handleToggleSpellEnabled,
+    spellEnabled,
   ]);
 
   const fileLabel = activeProject
@@ -800,7 +1196,7 @@ export default function App() {
             <div className="brand-pill">
               <span className="brand-mark">TeX</span>
               <span className="brand-name">LaTeXaP</span>
-              <span className="brand-ver">v0.4.0</span>
+              <span className="brand-ver">v0.4.1</span>
             </div>
 
             {(
@@ -1012,6 +1408,58 @@ export default function App() {
                   </div>
                   <div className="ribbon-group-title">Quick Insert</div>
                 </div>
+
+                <div className="ribbon-divider" />
+
+                <div className="ribbon-group">
+                  <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${editorBarMode === "find" ? "ribbon-btn-active" : ""}`}
+                      title="Find in active editor buffer (Ctrl+F)"
+                      onClick={() =>
+                        editorBarMode === "find"
+                          ? setEditorBarMode(null)
+                          : openFindBar(false)
+                      }
+                    >
+                      <Search size={17} />
+                      <span>Find</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${editorBarMode === "findAndReplace" ? "ribbon-btn-active" : ""}`}
+                      title="Find and Replace in active editor buffer (Ctrl+H)"
+                      onClick={() =>
+                        editorBarMode === "findAndReplace"
+                          ? setEditorBarMode(null)
+                          : openFindBar(true)
+                      }
+                    >
+                      <Replace size={17} />
+                      <span>Replace</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${editorBarMode === "spellCheck" ? "ribbon-btn-active" : ""}`}
+                      title="Open English (UK) Spell Checker Bar (Ctrl+Shift+;)"
+                      onClick={() =>
+                        editorBarMode === "spellCheck"
+                          ? setEditorBarMode(null)
+                          : openSpellCheckerBar()
+                      }
+                    >
+                      <SpellCheck size={17} />
+                      <span>
+                        Spelling (UK)
+                        {spellEnabled && spellingIssues.length > 0
+                          ? ` (${spellingIssues.length})`
+                          : ""}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="ribbon-group-title">Editing</div>
+                </div>
               </>
             )}
 
@@ -1183,6 +1631,33 @@ export default function App() {
               <>
                 <div className="ribbon-group">
                   <div className="ribbon-group-items">
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${spellEnabled ? "ribbon-btn-active-green" : ""}`}
+                      title="Toggle LaTeX-aware English (UK) Prose Spellcheck (Ctrl+Alt+;)"
+                      onClick={() => handleToggleSpellEnabled(!spellEnabled)}
+                    >
+                      <SpellCheck size={17} />
+                      <span>
+                        Spellcheck (UK)
+                        {spellEnabled && spellingIssues.length > 0
+                          ? ` (${spellingIssues.length})`
+                          : ""}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${editorBarMode === "spellCheck" ? "ribbon-btn-active" : ""}`}
+                      title="Open English (UK) Spell Checker Bar (Ctrl+Shift+;)"
+                      onClick={() =>
+                        editorBarMode === "spellCheck"
+                          ? setEditorBarMode(null)
+                          : openSpellCheckerBar()
+                      }
+                    >
+                      <SpellCheck size={17} />
+                      <span>Spelling Bar</span>
+                    </button>
                     <button
                       type="button"
                       className="ribbon-btn"
@@ -1818,9 +2293,118 @@ export default function App() {
                   )}
                 </div>
                 <div className="pane-actions">
+                  <button
+                    type="button"
+                    className={`pane-chip-btn ${
+                      editorBarMode === "find" || editorBarMode === "findAndReplace"
+                        ? "is-active"
+                        : ""
+                    }`}
+                    title="Find & Replace in Editor (Ctrl+F / Ctrl+H)"
+                    onClick={() =>
+                      editorBarMode === "find" || editorBarMode === "findAndReplace"
+                        ? setEditorBarMode(null)
+                        : openFindBar(false)
+                    }
+                  >
+                    <Search size={11} aria-hidden="true" />
+                    <span>
+                      {(editorBarMode === "find" ||
+                        editorBarMode === "findAndReplace") &&
+                      findResult.matches.length > 0
+                        ? `Find (${findResult.matches.length})`
+                        : "Find"}
+                    </span>
+                  </button>
+
+                  {activeEditorTarget === "tex" && (
+                    <button
+                      type="button"
+                      className={`pane-chip-btn ${
+                        editorBarMode === "spellCheck"
+                          ? "is-active"
+                          : spellEnabled && spellingIssues.length > 0
+                            ? "is-warn"
+                            : ""
+                      }`}
+                      title="English (UK) Prose Spell Checker — click to inspect suggestions & custom dictionary"
+                      onClick={() =>
+                        editorBarMode === "spellCheck"
+                          ? setEditorBarMode(null)
+                          : openSpellCheckerBar()
+                      }
+                    >
+                      <SpellCheck size={11} aria-hidden="true" />
+                      <span>
+                        {!spellEnabled
+                          ? "EN-GB Off"
+                          : spellingIssues.length > 0
+                            ? `EN-GB • ${spellingIssues.length}`
+                            : "EN-GB ✓"}
+                      </span>
+                    </button>
+                  )}
+
                   <span className="hint-chip">Ln {cursorLine}</span>
                 </div>
               </div>
+
+              <EditorFindSpellBar
+                mode={editorBarMode}
+                bufferLabel={
+                  activeEditorTarget === "bib"
+                    ? bibFileLabel
+                    : (fileLabel ?? "Untitled.tex")
+                }
+                findQuery={findQuery}
+                replaceQuery={replaceQuery}
+                findOptions={findOptions}
+                findMatches={findResult.matches}
+                activeFindIndex={activeFindIndex}
+                findError={findResult.error}
+                findStatus={findStatus}
+                focusFindSeq={focusFindSeq}
+                onChangeMode={(m) => {
+                  setFindStatus(null);
+                  if (m === "spellCheck") {
+                    openSpellCheckerBar();
+                  } else {
+                    setEditorBarMode(m);
+                  }
+                }}
+                onChangeFindQuery={(q) => {
+                  setFindStatus(null);
+                  setFindQuery(q);
+                }}
+                onChangeReplaceQuery={setReplaceQuery}
+                onChangeFindOptions={(opts) => {
+                  setFindStatus(null);
+                  setFindOptions(opts);
+                }}
+                onFindNext={handleFindNext}
+                onFindPrev={handleFindPrev}
+                onReplaceCurrent={handleReplaceCurrent}
+                onReplaceAll={handleReplaceAll}
+                spellEnabled={spellEnabled}
+                spellLanguage={spellLanguage}
+                spellingIssues={spellingIssues}
+                activeSpellingIndex={activeSpellingIndex}
+                learnedWords={learnedWords}
+                ignoredWords={ignoredWords}
+                onToggleSpellEnabled={handleToggleSpellEnabled}
+                onChangeSpellLanguage={handleChangeSpellLanguage}
+                onSpellNext={handleSpellNext}
+                onSpellPrev={handleSpellPrev}
+                onFocusSpellingIssue={(issue) =>
+                  focusEditorRange(issue.from, issue.to)
+                }
+                onApplySpellingFix={handleApplySpellingFix}
+                onReplaceAllSpellingWord={handleReplaceAllSpellingWord}
+                onIgnoreWord={handleIgnoreWord}
+                onUnignoreWord={handleUnignoreWord}
+                onLearnWord={handleLearnWord}
+                onUnlearnWord={handleUnlearnWord}
+              />
 
               <LaTeXEditor
                 value={activeEditorTarget === "bib" ? bibContent : source}
@@ -1837,7 +2421,45 @@ export default function App() {
                 fontSize={editorFontSize}
                 jumpRequest={jumpRequest}
                 insertRequest={insertRequest}
+                replaceRequest={replaceRequest}
+                focusRangeRequest={focusRangeRequest}
+                findMatches={
+                  editorBarMode === "find" || editorBarMode === "findAndReplace"
+                    ? findResult.matches
+                    : []
+                }
+                activeFindIndex={
+                  editorBarMode === "find" || editorBarMode === "findAndReplace"
+                    ? activeFindIndex
+                    : null
+                }
+                spellingIssues={
+                  activeEditorTarget === "tex" && spellEnabled
+                    ? spellingIssues
+                    : []
+                }
+                activeSpellingRange={
+                  activeEditorTarget === "tex" &&
+                  editorBarMode === "spellCheck" &&
+                  activeSpellingIndex != null &&
+                  spellingIssues[activeSpellingIndex]
+                    ? {
+                        from: spellingIssues[activeSpellingIndex].from,
+                        to: spellingIssues[activeSpellingIndex].to,
+                      }
+                    : null
+                }
                 onCursorLineChange={setCursorLine}
+                onSelectionChange={(selText, offset) => {
+                  editorSelectionRef.current = { text: selText, offset };
+                }}
+                onOpenFindBar={openFindBar}
+                onFindNext={handleFindNext}
+                onFindPrev={handleFindPrev}
+                onApplySpellingFix={handleApplySpellingFix}
+                onReplaceAllSpellingWord={handleReplaceAllSpellingWord}
+                onIgnoreSpellingWord={handleIgnoreWord}
+                onLearnSpellingWord={handleLearnWord}
                 onPasteImage={(payload) => setPastedClipboardImage(payload)}
               />
             </section>

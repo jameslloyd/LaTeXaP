@@ -534,7 +534,13 @@ public final class LaTeXEditorTextView: NSTextView {
     public var onDropBibFile: ((URL) -> Void)?
     public var activeSpellingIssues: [SpellingIssue] = []
     public var onApplySpellingFix: ((SpellingIssue, String) -> Void)?
+    public var onReplaceAllSpellingWord: ((String, String) -> Void)?
     public var onIgnoreSpellingWord: ((String) -> Void)?
+    public var onLearnSpellingWord: ((String) -> Void)?
+    public var onOpenFindBar: ((Bool) -> Void)?
+    public var onFindNext: (() -> Void)?
+    public var onFindPrevious: (() -> Void)?
+    public var onUseSelectionForFind: (() -> Void)?
     public var editorFontSize: CGFloat = 13.5 {
         didSet {
             if oldValue != editorFontSize {
@@ -660,6 +666,44 @@ public final class LaTeXEditorTextView: NSTextView {
         return super.performDragOperation(sender)
     }
 
+    public override func performFindPanelAction(_ sender: Any?) {
+        handleFindActionTag((sender as? NSMenuItem)?.tag ?? (sender as? NSControl)?.tag ?? Int(NSFindPanelAction.showFindPanel.rawValue))
+    }
+
+    public override func performTextFinderAction(_ sender: Any?) {
+        let rawTag = (sender as? NSMenuItem)?.tag ?? (sender as? NSControl)?.tag ?? NSTextFinder.Action.showFindInterface.rawValue
+        switch NSTextFinder.Action(rawValue: rawTag) {
+        case .showReplaceInterface, .replace, .replaceAll, .replaceAndFind:
+            onOpenFindBar?(true)
+        case .nextMatch:
+            onFindNext?()
+        case .previousMatch:
+            onFindPrevious?()
+        case .setSearchString:
+            onUseSelectionForFind?()
+        default:
+            onOpenFindBar?(false)
+        }
+    }
+
+    private func handleFindActionTag(_ tag: Int) {
+        switch UInt(max(0, tag)) {
+        case NSFindPanelAction.next.rawValue:
+            onFindNext?()
+        case NSFindPanelAction.previous.rawValue:
+            onFindPrevious?()
+        case NSFindPanelAction.setFindString.rawValue:
+            onUseSelectionForFind?()
+        case NSFindPanelAction.replace.rawValue,
+             NSFindPanelAction.replaceAll.rawValue,
+             NSFindPanelAction.replaceAndFind.rawValue,
+             12: // NSTextFinder.Action.showReplaceInterface
+            onOpenFindBar?(true)
+        default:
+            onOpenFindBar?(false)
+        }
+    }
+
     public override func menu(for event: NSEvent) -> NSMenu? {
         let baseMenu = super.menu(for: event) ?? NSMenu()
         guard !activeSpellingIssues.isEmpty else { return baseMenu }
@@ -671,8 +715,12 @@ public final class LaTeXEditorTextView: NSTextView {
         }
 
         var itemsToPrepend: [NSMenuItem] = []
+        let headerItem = NSMenuItem(title: "Spelling (\(issue.language.displayName))", action: nil, keyEquivalent: "")
+        headerItem.isEnabled = false
+        itemsToPrepend.append(headerItem)
+
         if issue.suggestions.isEmpty {
-            let noneItem = NSMenuItem(title: "No Spelling Suggestions", action: nil, keyEquivalent: "")
+            let noneItem = NSMenuItem(title: "No UK English Suggestions", action: nil, keyEquivalent: "")
             noneItem.isEnabled = false
             itemsToPrepend.append(noneItem)
         } else {
@@ -686,7 +734,21 @@ public final class LaTeXEditorTextView: NSTextView {
                 item.representedObject = SpellingMenuPayload(issue: issue, replacement: suggestion)
                 itemsToPrepend.append(item)
             }
+
+            if let topSuggestion = issue.suggestions.first,
+               activeSpellingIssues.filter({ $0.word == issue.word }).count > 1 {
+                let replaceAllItem = NSMenuItem(
+                    title: "Replace All “\(issue.word)” with “\(topSuggestion)”",
+                    action: #selector(handleReplaceAllSpellingWord(_:)),
+                    keyEquivalent: ""
+                )
+                replaceAllItem.target = self
+                replaceAllItem.representedObject = SpellingMenuPayload(issue: issue, replacement: topSuggestion)
+                itemsToPrepend.append(replaceAllItem)
+            }
         }
+
+        itemsToPrepend.append(NSMenuItem.separator())
 
         let ignoreItem = NSMenuItem(
             title: "Ignore “\(issue.word)”",
@@ -696,6 +758,15 @@ public final class LaTeXEditorTextView: NSTextView {
         ignoreItem.target = self
         ignoreItem.representedObject = SpellingMenuPayload(issue: issue, replacement: nil)
         itemsToPrepend.append(ignoreItem)
+
+        let learnItem = NSMenuItem(
+            title: "Add “\(issue.word)” to \(issue.language.displayName) Dictionary",
+            action: #selector(handleLearnSpellingWord(_:)),
+            keyEquivalent: ""
+        )
+        learnItem.target = self
+        learnItem.representedObject = SpellingMenuPayload(issue: issue, replacement: nil)
+        itemsToPrepend.append(learnItem)
         itemsToPrepend.append(NSMenuItem.separator())
 
         for (idx, item) in itemsToPrepend.enumerated() {
@@ -710,9 +781,20 @@ public final class LaTeXEditorTextView: NSTextView {
         onApplySpellingFix?(payload.issue, replacement)
     }
 
+    @objc private func handleReplaceAllSpellingWord(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? SpellingMenuPayload,
+              let replacement = payload.replacement else { return }
+        onReplaceAllSpellingWord?(payload.issue.word, replacement)
+    }
+
     @objc private func handleIgnoreSpellingWord(_ sender: NSMenuItem) {
         guard let payload = sender.representedObject as? SpellingMenuPayload else { return }
         onIgnoreSpellingWord?(payload.issue.word)
+    }
+
+    @objc private func handleLearnSpellingWord(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? SpellingMenuPayload else { return }
+        onLearnSpellingWord?(payload.issue.word)
     }
 
     public override func drawBackground(in rect: NSRect) {
@@ -797,6 +879,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     @Binding public var cursorLine: Int
     @Binding public var jumpToLineRequest: Int?
     @Binding public var pendingInsertion: EditorInsertionRequest?
+    @Binding public var pendingReplacement: EditorReplacementRequest?
+    @Binding public var pendingFocusRange: EditorFocusRangeRequest?
     public var diagnostics: [LaTeXDiagnostic]
     public var fontSize: CGFloat
     public var fontName: String
@@ -804,6 +888,9 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     public var bibEntries: [BibEntry]
     public var spellingIssues: [SpellingIssue]
     public var spellCheckEnabled: Bool
+    public var activeSpellingIssueRange: NSRange?
+    public var findMatches: [EditorFindMatch]
+    public var activeFindMatchIndex: Int?
     public var editorTheme: EditorTheme
     public var lightBackground: Bool
     public var onDropImageFile: ((URL) -> Void)?
@@ -811,13 +898,22 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     public var onDropFontFiles: (([URL]) -> Void)?
     public var onDropBibFile: ((URL) -> Void)?
     public var onApplySpellingFix: ((SpellingIssue, String) -> Void)?
+    public var onReplaceAllSpellingWord: ((String, String) -> Void)?
     public var onIgnoreSpellingWord: ((String) -> Void)?
+    public var onLearnSpellingWord: ((String) -> Void)?
+    public var onSelectionContextChange: ((String, Int) -> Void)?
+    public var onOpenFindBar: ((Bool) -> Void)?
+    public var onFindNext: (() -> Void)?
+    public var onFindPrevious: (() -> Void)?
+    public var onUseSelectionForFind: (() -> Void)?
 
     public init(
         text: Binding<String>,
         cursorLine: Binding<Int>,
         jumpToLineRequest: Binding<Int?>,
         pendingInsertion: Binding<EditorInsertionRequest?> = .constant(nil),
+        pendingReplacement: Binding<EditorReplacementRequest?> = .constant(nil),
+        pendingFocusRange: Binding<EditorFocusRangeRequest?> = .constant(nil),
         diagnostics: [LaTeXDiagnostic],
         fontSize: CGFloat = 13.5,
         fontName: String = "",
@@ -825,6 +921,9 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         bibEntries: [BibEntry] = [],
         spellingIssues: [SpellingIssue] = [],
         spellCheckEnabled: Bool = false,
+        activeSpellingIssueRange: NSRange? = nil,
+        findMatches: [EditorFindMatch] = [],
+        activeFindMatchIndex: Int? = nil,
         editorTheme: EditorTheme? = nil,
         lightBackground: Bool = true,
         onDropImageFile: ((URL) -> Void)? = nil,
@@ -832,12 +931,21 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         onDropFontFiles: (([URL]) -> Void)? = nil,
         onDropBibFile: ((URL) -> Void)? = nil,
         onApplySpellingFix: ((SpellingIssue, String) -> Void)? = nil,
-        onIgnoreSpellingWord: ((String) -> Void)? = nil
+        onReplaceAllSpellingWord: ((String, String) -> Void)? = nil,
+        onIgnoreSpellingWord: ((String) -> Void)? = nil,
+        onLearnSpellingWord: ((String) -> Void)? = nil,
+        onSelectionContextChange: ((String, Int) -> Void)? = nil,
+        onOpenFindBar: ((Bool) -> Void)? = nil,
+        onFindNext: (() -> Void)? = nil,
+        onFindPrevious: (() -> Void)? = nil,
+        onUseSelectionForFind: (() -> Void)? = nil
     ) {
         self._text = text
         self._cursorLine = cursorLine
         self._jumpToLineRequest = jumpToLineRequest
         self._pendingInsertion = pendingInsertion
+        self._pendingReplacement = pendingReplacement
+        self._pendingFocusRange = pendingFocusRange
         self.diagnostics = diagnostics
         self.fontSize = fontSize
         self.fontName = fontName
@@ -845,6 +953,9 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         self.bibEntries = bibEntries
         self.spellingIssues = spellingIssues
         self.spellCheckEnabled = spellCheckEnabled
+        self.activeSpellingIssueRange = activeSpellingIssueRange
+        self.findMatches = findMatches
+        self.activeFindMatchIndex = activeFindMatchIndex
         let resolvedTheme = editorTheme ?? (lightBackground ? .studioLight : .studioDark)
         self.editorTheme = resolvedTheme
         self.lightBackground = resolvedTheme.isLight
@@ -853,7 +964,14 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         self.onDropFontFiles = onDropFontFiles
         self.onDropBibFile = onDropBibFile
         self.onApplySpellingFix = onApplySpellingFix
+        self.onReplaceAllSpellingWord = onReplaceAllSpellingWord
         self.onIgnoreSpellingWord = onIgnoreSpellingWord
+        self.onLearnSpellingWord = onLearnSpellingWord
+        self.onSelectionContextChange = onSelectionContextChange
+        self.onOpenFindBar = onOpenFindBar
+        self.onFindNext = onFindNext
+        self.onFindPrevious = onFindPrevious
+        self.onUseSelectionForFind = onUseSelectionForFind
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -906,7 +1024,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.allowsUndo = true
-        textView.usesFindBar = true
+        textView.usesFindBar = false
         textView.textContainerInset = NSSize(width: 8, height: 10)
         textView.delegate = context.coordinator
         textView.onDropImageFile = onDropImageFile
@@ -914,7 +1032,13 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.onDropFontFiles = onDropFontFiles
         textView.onDropBibFile = onDropBibFile
         textView.onApplySpellingFix = onApplySpellingFix
+        textView.onReplaceAllSpellingWord = onReplaceAllSpellingWord
         textView.onIgnoreSpellingWord = onIgnoreSpellingWord
+        textView.onLearnSpellingWord = onLearnSpellingWord
+        textView.onOpenFindBar = onOpenFindBar
+        textView.onFindNext = onFindNext
+        textView.onFindPrevious = onFindPrevious
+        textView.onUseSelectionForFind = onUseSelectionForFind
         textView.editorFontSize = fontSize
         textView.editorFontName = fontName
 
@@ -966,7 +1090,22 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.onDropFontFiles = onDropFontFiles
         textView.onDropBibFile = onDropBibFile
         textView.onApplySpellingFix = onApplySpellingFix
+        textView.onReplaceAllSpellingWord = onReplaceAllSpellingWord
         textView.onIgnoreSpellingWord = onIgnoreSpellingWord
+        textView.onLearnSpellingWord = onLearnSpellingWord
+        textView.onOpenFindBar = onOpenFindBar
+        textView.onFindNext = onFindNext
+        textView.onFindPrevious = onFindPrevious
+        textView.onUseSelectionForFind = onUseSelectionForFind
+
+        if let repRequest = pendingReplacement,
+           context.coordinator.lastHandledReplacementID != repRequest.id {
+            context.coordinator.lastHandledReplacementID = repRequest.id
+            context.coordinator.applyUndoableReplacement(repRequest, expectedFinalText: text)
+            DispatchQueue.main.async {
+                self.pendingReplacement = nil
+            }
+        }
 
         let themeOrFontChanged = (context.coordinator.lastEditorTheme != editorTheme) ||
                                  (context.coordinator.lastFontSize != fontSize) ||
@@ -1023,10 +1162,23 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
             context.coordinator.gutterView?.needsDisplay = true
         }
 
-        context.coordinator.updateSpellingOverlays(
-            issues: spellCheckEnabled ? spellingIssues : []
+        context.coordinator.updateEditorTemporaryOverlays(
+            issues: spellCheckEnabled ? spellingIssues : [],
+            activeSpellingRange: activeSpellingIssueRange,
+            findMatches: findMatches,
+            activeFindIndex: activeFindMatchIndex,
+            isLightTheme: editorTheme.isLight
         )
         context.coordinator.updateDiagnostics(diagnostics)
+
+        if let focusReq = pendingFocusRange,
+           context.coordinator.lastHandledFocusRangeID != focusReq.id {
+            context.coordinator.lastHandledFocusRangeID = focusReq.id
+            DispatchQueue.main.async {
+                context.coordinator.focusCharacterRange(focusReq)
+                self.pendingFocusRange = nil
+            }
+        }
 
         if let request = pendingInsertion, context.coordinator.lastHandledInsertionID != request.id {
             context.coordinator.lastHandledInsertionID = request.id
@@ -1054,6 +1206,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         var lastFontName: String = ""
         var lastEditorTheme: EditorTheme = .studioLight
         var lastHandledInsertionID: UUID?
+        var lastHandledReplacementID: UUID?
+        var lastHandledFocusRangeID: UUID?
 
         let popupController = AutoCompletePopupController()
         var activeQuery: CompletionQueryContext?
@@ -1276,17 +1430,87 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
             let selectedRange = textView.selectedRange()
             let nsString = textView.string as NSString
             let safeLoc = min(selectedRange.location, nsString.length)
+            let safeLen = min(selectedRange.length, max(0, nsString.length - safeLoc))
+            let selectedSubstring = safeLen > 0
+                ? nsString.substring(with: NSRange(location: safeLoc, length: safeLen))
+                : ""
             let prefix = nsString.substring(to: safeLoc)
             let line = prefix.components(separatedBy: .newlines).count
-            if parent.cursorLine != line {
-                DispatchQueue.main.async {
+            let callback = parent.onSelectionContextChange
+            DispatchQueue.main.async {
+                if self.parent.cursorLine != line {
                     self.parent.cursorLine = line
                 }
+                callback?(selectedSubstring, safeLoc)
             }
             gutterView?.currentCursorLine = line
         }
 
-        func updateSpellingOverlays(issues: [SpellingIssue]) {
+        func applyUndoableReplacement(_ request: EditorReplacementRequest, expectedFinalText: String) {
+            guard let textView = textView,
+                  let textStorage = textView.textStorage else { return }
+            guard textView.string != expectedFinalText, !request.items.isEmpty else { return }
+
+            let currentLength = (textView.string as NSString).length
+            let allValid = request.items.allSatisfy {
+                $0.nsRange.location >= 0 && NSMaxRange($0.nsRange) <= currentLength
+            }
+            guard allValid else { return }
+
+            isEditingText = true
+            textView.undoManager?.beginUndoGrouping()
+            for item in request.items.reversed() {
+                if textView.shouldChangeText(in: item.nsRange, replacementString: item.replacementText) {
+                    textStorage.replaceCharacters(in: item.nsRange, with: item.replacementText)
+                }
+            }
+            textView.didChangeText()
+            textView.undoManager?.endUndoGrouping()
+
+            LaTeXSyntaxHighlighter.shared.highlight(
+                textStorage: textStorage,
+                fontSize: parent.fontSize,
+                fontName: parent.fontName,
+                theme: parent.editorTheme,
+                lightBackground: parent.editorTheme.isLight
+            )
+
+            let updatedLength = (textView.string as NSString).length
+            if let selectAfter = request.selectAfterRange,
+               selectAfter.location >= 0,
+               NSMaxRange(selectAfter) <= updatedLength {
+                textView.setSelectedRange(selectAfter)
+                textView.scrollRangeToVisible(selectAfter)
+            }
+            updateCursorLine()
+            textView.needsDisplay = true
+            gutterView?.needsDisplay = true
+            isEditingText = false
+        }
+
+        func focusCharacterRange(_ request: EditorFocusRangeRequest) {
+            guard let textView = textView else { return }
+            let length = (textView.string as NSString).length
+            guard request.nsRange.location >= 0,
+                  NSMaxRange(request.nsRange) <= length else { return }
+            if request.makeEditorFirstResponder {
+                textView.window?.makeFirstResponder(textView)
+            }
+            textView.setSelectedRange(request.nsRange)
+            textView.scrollRangeToVisible(request.nsRange)
+            if request.showFindPulse {
+                textView.showFindIndicator(for: request.nsRange)
+            }
+            updateCursorLine()
+        }
+
+        func updateEditorTemporaryOverlays(
+            issues: [SpellingIssue],
+            activeSpellingRange: NSRange?,
+            findMatches: [EditorFindMatch],
+            activeFindIndex: Int?,
+            isLightTheme: Bool
+        ) {
             guard let textView = textView,
                   let layoutManager = textView.layoutManager else { return }
             let length = (textView.string as NSString).length
@@ -1294,6 +1518,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
             if length > 0 {
                 layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: fullRange)
                 layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
             }
             textView.activeSpellingIssues = issues
             let underlineVal = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
@@ -1304,6 +1529,30 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                     .underlineStyle: underlineVal,
                     .underlineColor: NSColor.systemRed
                 ], forCharacterRange: issue.nsRange)
+            }
+
+            if let spellRange = activeSpellingRange,
+               spellRange.location >= 0,
+               NSMaxRange(spellRange) <= length {
+                layoutManager.addTemporaryAttribute(
+                    .backgroundColor,
+                    value: NSColor.systemRed.withAlphaComponent(isLightTheme ? 0.16 : 0.28),
+                    forCharacterRange: spellRange
+                )
+            }
+
+            if !findMatches.isEmpty {
+                let passiveColor = NSColor.systemYellow.withAlphaComponent(isLightTheme ? 0.28 : 0.24)
+                let activeColor = NSColor.systemOrange.withAlphaComponent(isLightTheme ? 0.48 : 0.52)
+                for (idx, match) in findMatches.enumerated() {
+                    guard match.nsRange.location >= 0,
+                          NSMaxRange(match.nsRange) <= length else { continue }
+                    layoutManager.addTemporaryAttribute(
+                        .backgroundColor,
+                        value: (idx == activeFindIndex) ? activeColor : passiveColor,
+                        forCharacterRange: match.nsRange
+                    )
+                }
             }
         }
 

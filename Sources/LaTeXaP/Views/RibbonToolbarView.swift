@@ -328,6 +328,53 @@ public struct RibbonToolbarView: View {
                 viewModel.showVisualToolsSheet = true
             }
         }
+
+        RibbonGroupDivider()
+
+        RibbonSectionGroup(title: "Editing") {
+            RibbonActionButton(
+                title: "Find",
+                systemImage: "magnifyingglass",
+                isActive: viewModel.editorBarMode == .find,
+                help: "Find text or Regular Expression in the active editor buffer (⌘F)"
+            ) {
+                if viewModel.editorBarMode == .find {
+                    viewModel.closeEditorBar()
+                } else {
+                    viewModel.openFindBar(withReplace: false)
+                }
+            }
+
+            RibbonActionButton(
+                title: "Replace",
+                systemImage: "arrow.2.squarepath",
+                isActive: viewModel.editorBarMode == .findAndReplace,
+                help: "Find and Replace text or Regular Expression in the active editor buffer (⌥⌘F)"
+            ) {
+                if viewModel.editorBarMode == .findAndReplace {
+                    viewModel.closeEditorBar()
+                } else {
+                    viewModel.openFindBar(withReplace: true)
+                }
+            }
+
+            RibbonActionButton(
+                title: "Spelling (UK)",
+                systemImage: "textformat.abc",
+                isActive: viewModel.editorBarMode == .spellCheck,
+                badgeText: (viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty)
+                    ? "\(viewModel.spellingIssues.count)"
+                    : nil,
+                badgeColor: .orange,
+                help: "Open \(viewModel.spellCheckLanguage.displayName) Spell Checker bar in the editor pane (⇧⌘;)"
+            ) {
+                if viewModel.editorBarMode == .spellCheck {
+                    viewModel.closeEditorBar()
+                } else {
+                    viewModel.openSpellCheckerBar()
+                }
+            }
+        }
     }
 
     // MARK: - 2. Insert Tab
@@ -621,16 +668,29 @@ public struct RibbonToolbarView: View {
 
         RibbonSectionGroup(title: "Proofing & Quality") {
             RibbonActionButton(
-                title: "Spellcheck",
+                title: "Spellcheck (UK)",
                 systemImage: "textformat.abc",
                 isActive: viewModel.proseSpellCheckEnabled,
                 badgeText: (viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty)
                     ? "\(viewModel.spellingIssues.count)"
                     : nil,
                 badgeColor: .orange,
-                help: "Toggle LaTeX-aware prose spellcheck (⌥⌘;)"
+                help: "Toggle LaTeX-aware \(viewModel.spellCheckLanguage.displayName) prose spellcheck (⌥⌘;)"
             ) {
                 viewModel.proseSpellCheckEnabled.toggle()
+            }
+
+            RibbonActionButton(
+                title: "Spelling Bar",
+                systemImage: "character.book.closed",
+                isActive: viewModel.editorBarMode == .spellCheck,
+                help: "Inspect \(viewModel.spellCheckLanguage.displayName) spelling suggestions & manage custom dictionary (⇧⌘;)"
+            ) {
+                if viewModel.editorBarMode == .spellCheck {
+                    viewModel.closeEditorBar()
+                } else {
+                    viewModel.openSpellCheckerBar()
+                }
             }
 
             RibbonActionButton(

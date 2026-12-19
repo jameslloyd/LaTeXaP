@@ -30,6 +30,9 @@ This reference documents **every function in LaTeXaP** in two parts:
 | **Quick Insert** | **Cite** | `⇧⌘K` | Opens `CitationPickerPopoverView` for CrossRef/DOI/arXiv/ISBN lookup and `.bib` citation insertion. |
 | **Quick Insert** | **Figure** | — | Opens `FigureAssistantSheetView` to copy an image into `figures/` and insert single or `subcaption` LaTeX markup. |
 | **Quick Insert** | **Math & Tables** | — | Opens `VisualToolsSheetView` (Math Palette, Matrix Builder, Table Grid, and `pgfplots` Chart Builder). |
+| **Editing** | **Find** | `⌘F` | Opens the docked `EditorFindSpellBarView` in `.find` mode (`Match Case`, LaTeX-aware `Whole Word`, and `Regular Expression` with live buffer highlights). |
+| **Editing** | **Replace** | `⌥⌘F` | Opens `EditorFindSpellBarView` in `.findAndReplace` mode for single-step undoable **Replace** and **Replace All** across `.tex` or `.bib`. |
+| **Editing** | **Spelling (UK)** | `⇧⌘;` | Opens `EditorFindSpellBarView` in `.spellCheck` mode for interactive **English (UK)** (`en_GB`) issue stepping, US→UK suggestion chips, and custom dictionary management. |
 
 #### Tab 2: `Insert`
 | Group | Control | Shortcut | Underlying Function & Behavior |
@@ -62,7 +65,8 @@ This reference documents **every function in LaTeXaP** in two parts:
 #### Tab 4: `Review & GitHub`
 | Group | Control | Shortcut | Underlying Function & Behavior |
 | :--- | :--- | :--- | :--- |
-| **Proofing & Quality** | **Spellcheck** | `⌥⌘;` | Toggles `proseSpellCheckEnabled`, running `LaTeXSpellCheckService.scan` on LaTeX-masked prose and displaying an issue count badge. |
+| **Proofing & Quality** | **Spellcheck (UK)** | `⌥⌘;` | Toggles `proseSpellCheckEnabled` (enabled by default in **English (UK)** `en_GB`), running `LaTeXSpellCheckService.scan` on LaTeX-masked prose and displaying an issue count badge. |
+| **Proofing & Quality** | **Spelling Bar** | `⇧⌘;` | Opens the interactive **English (UK)** Spell Checker bar in the editor pane (`applySpellingSuggestion`, `replaceAllSpellingOccurrences`, `ignoreSpellingWord`, `learnSpellingWord`). |
 | **Proofing & Quality** | **Pre-Flight** | — | Opens the **Pre-Flight Checklist** tab (`selectedDiagnosticTab = 1`) in `DiagnosticsDrawerView` (`AcademicPreflightService.analyze`). |
 | **Proofing & Quality** | **Diagnostics** | `⇧⌘L` | Toggles `showConsoleDrawer` and badges total errors/warnings. |
 | **Proofing & Quality** | **Word Budget** | — | Opens `RubricTargetsPopoverView` (`updateRubricTargets(_:)`) for prose word, abstract word, and page limit tracking. |

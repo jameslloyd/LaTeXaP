@@ -12,7 +12,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.4.0</strong> (Build 15) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.4.1</strong> (Build 16) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 <p align="center">
@@ -65,7 +65,8 @@
    - Zero TeX Live setup required: Tectonic automatically fetches and caches any missing CTAN packages (`siunitx`, `mathtools`, `tikz`, `booktabs`, `cleveref`, `pythonhighlight`, etc.) on demand.
 
 2. **Microsoft Office–Style Collapsible Ribbon Bar, Split-Pane Editor & PDF Preview (`v0.4.0`)**
-   - **5-Tab Collapsible Ribbon Bar (`RibbonToolbarView`)**: Organizes workspace actions into **Home** (*File*, *Typeset*, *Quick Insert*), **Insert** (*Mathematics & Data*, *Media & Citations*, *Structure & LaTeX3*), **Design** (*Document Typography*, *Editor Appearance*), **Review & GitHub** (*Proofing & Quality*, *GitHub Version Control*), and **View** (*Workspace Panels*, *Editor Buffer*, *PDF Preview Zoom*)—eliminating duplicate controls across pane headers, sidebar cards, and toolbars, with a classic bottom-right Office status-bar zoom stepper.
+   - **5-Tab Collapsible Ribbon Bar (`RibbonToolbarView`)**: Organizes workspace actions into **Home** (*File*, *Typeset*, *Quick Insert*, *Editing*), **Insert** (*Mathematics & Data*, *Media & Citations*, *Structure & LaTeX3*), **Design** (*Document Typography*, *Editor Appearance*), **Review & GitHub** (*Proofing & Quality*, *GitHub Version Control*), and **View** (*Workspace Panels*, *Editor Buffer*, *PDF Preview Zoom*)—eliminating duplicate controls across pane headers, sidebar cards, and toolbars, with a classic bottom-right Office status-bar zoom stepper.
+   - **Editor Pane Find & Replace (`⌘F` / `⌥⌘F`)**: Inline Find & Replace bar for both `.tex` and `.bib` buffers with Match Case (`Aa`), LaTeX-aware Whole Word (`Word`), Regular Expressions (`.*` with `$1` capture groups while preserving LaTeX backslashes), live match highlighting, and single-step undoable **Replace** / **Replace All**.
    - **Syntax-Highlighted Editor (`NSTextView`)**: Custom highlighting for `expl3` namespaces (`\module_func:Npn`, `\l_tmpa_tl`, `\ExplSyntaxOn`, `\NewDocumentCommand`, `\keys_define:nn`), standard LaTeX commands, environments, inline math, macro tokens (`#1`, `##1`), and comments.
    - **Real-Time Line Auto-Completion**: Floating completion popup + inline ghost text for `expl3`/`xparse` commands, full `\begin{...}...\end{...}` environment expansion, `\usepackage{...}` catalog completion, and dynamic indexing of user-defined macros in the current document.
    - **Line Number & Diagnostic Gutter**: Displays line numbers, active cursor row, and inline red/amber markers for compilation errors and warnings.
@@ -84,7 +85,7 @@
    - **Smart Citations & `.bib` Editing / Management (`⇧⌘K` & `v0.3.6`)**: Search **CrossRef** by title/author/keyword or fetch by **DOI / arXiv / ISBN**, toggle the main code editor directly between your `.tex` manuscript and `references.bib`, create/edit/duplicate/delete BibTeX entries with a structured form (`BibEntryEditorSheetView`) and automatic collision-safe citation key generation, drag-and-drop `.bib` files, switch bibliography styles (`APA`, `IEEE`, `ACM`, `MLA`, `Chicago`, `Nature`), and insert `\cite`, `\parencite`, `\textcite`, `\autocite`, or `\footcite` with optional page locators.
    - **Plain-English Error Demystifier & Pre-Flight Checklist**: Translates common TeX errors into student-friendly cards with **1-Click Auto-Fix** actions, and checks unresolved `\cite`/`\ref` keys, uncited `.bib` entries, missing/absolute figure paths, and typography hygiene before submission.
    - **Visual Spreadsheet Table, `pgfplots` Chart & Relative Figure Assistant**: Build `booktabs` tables in a 2D editable grid or CSV mode, generate `pgfplots` line/bar/scatter charts from CSV data, and import/drop images into relative `figures/` folders with single or side-by-side (`subcaption`) layouts.
-   - **Rubric Word/Page Budgets, Prose Spellcheck (`⌥⌘;`) & Submission `.zip` Export (`⌥⇧⌘E`)**: Track prose-only, abstract, and page budgets from the status bar (with optional **Student Mode**), toggle LaTeX-aware prose spellcheck, and bundle `.tex`, `.bib`, `figures/`, and fonts into a clean `.zip` archive.
+   - **Rubric Word/Page Budgets, UK English Prose Spell Checker (`⇧⌘;` / `⌥⌘;`) & Submission `.zip` Export (`⌥⇧⌘E`)**: Track prose-only, abstract, and page budgets from the status bar (with optional **Student Mode**), check LaTeX-masked prose against **English (UK)** (`en_GB`) orthography with US→UK suggestion prioritization and a custom learned-word dictionary, and bundle `.tex`, `.bib`, `figures/`, and fonts into a clean `.zip` archive.
 
 5. **GitHub Repository Multi-Project Storage (`v0.3.0` – `v0.3.4`)**
    - **Connect & Manage GitHub Repositories (`⇧⌘G`)**: Connect an existing GitHub repository or create a new one directly in LaTeXaP using **GitHub CLI (`gh`)**, a **Personal Access Token** stored securely in **macOS Keychain**, or **SSH (`~/.ssh`)**.

@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.4.0"
-    static let build = "15"
+    static let version = "0.4.1"
+    static let build = "16"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -179,6 +179,44 @@ struct LaTeXaPApp: App {
                 .keyboardShortcut("e", modifiers: [.command, .shift, .option])
             }
 
+            CommandGroup(after: .textEditing) {
+                Divider()
+
+                Button("Find...") {
+                    viewModel.openFindBar(withReplace: false)
+                }
+                .keyboardShortcut("f", modifiers: [.command])
+
+                Button("Find and Replace...") {
+                    viewModel.openFindBar(withReplace: true)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+
+                Button("Find Next") {
+                    viewModel.findNextMatch()
+                }
+                .keyboardShortcut("g", modifiers: [.command])
+                .disabled(viewModel.findQuery.isEmpty)
+
+                Button("Find Previous") {
+                    viewModel.findPreviousMatch()
+                }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+                .disabled(viewModel.findQuery.isEmpty)
+
+                Button("Use Selection for Find") {
+                    viewModel.useSelectionForFind()
+                }
+                .keyboardShortcut("e", modifiers: [.command])
+
+                Divider()
+
+                Button("Check Document Spelling (English UK)...") {
+                    viewModel.openSpellCheckerBar()
+                }
+                .keyboardShortcut(";", modifiers: [.command, .shift])
+            }
+
             CommandMenu("Typeset & LaTeX3") {
                 Button("Compile Now (Tectonic)") {
                     Task { await viewModel.compileNow() }
@@ -232,8 +270,16 @@ struct LaTeXaPApp: App {
 
                 Toggle("Light Editor Background", isOn: $viewModel.useLightEditorBackground)
 
-                Toggle("Prose Spellcheck", isOn: $viewModel.proseSpellCheckEnabled)
+                Toggle("Prose Spellcheck (English UK)", isOn: $viewModel.proseSpellCheckEnabled)
                     .keyboardShortcut(";", modifiers: [.command, .option])
+
+                Menu("Spellcheck Dictionary") {
+                    Picker("Language", selection: $viewModel.spellCheckLanguage) {
+                        ForEach(SpellCheckLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                }
 
                 Toggle(
                     "Student Mode (Hide LaTeX3 Metrics)",

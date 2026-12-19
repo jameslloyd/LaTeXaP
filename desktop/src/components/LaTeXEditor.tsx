@@ -1,6 +1,14 @@
-import { useEffect, useRef } from "react";
-import { Compartment, EditorState } from "@codemirror/state";
+import { useEffect, useRef, useState } from "react";
 import {
+  Compartment,
+  EditorState,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+} from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -19,9 +27,14 @@ import {
   type CompletionContext,
 } from "@codemirror/autocomplete";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
-import { searchKeymap } from "@codemirror/search";
 import { tags } from "@lezer/highlight";
-import type { EditorThemeId, LaTeXDiagnostic } from "../types";
+import type {
+  EditorFindMatch,
+  EditorReplacementItem,
+  EditorThemeId,
+  LaTeXDiagnostic,
+  SpellingIssue,
+} from "../types";
 
 export interface ClipboardImagePaste {
   dataUrl: string;
@@ -29,6 +42,78 @@ export interface ClipboardImagePaste {
   fileName: string;
   anchor: { x: number; y: number };
 }
+
+interface OverlayDecorationPayload {
+  findMatches: EditorFindMatch[];
+  activeFindIndex: number | null;
+  spellingIssues: SpellingIssue[];
+  activeSpellingRange: { from: number; to: number } | null;
+}
+
+const setOverlaysEffect = StateEffect.define<OverlayDecorationPayload>();
+
+const findMatchMark = Decoration.mark({ class: "cm-find-match" });
+const activeFindMatchMark = Decoration.mark({ class: "cm-find-match-active" });
+const spellErrorMark = Decoration.mark({ class: "cm-spell-error" });
+const activeSpellErrorMark = Decoration.mark({
+  class: "cm-spell-error cm-spell-error-active",
+});
+
+const overlayDecorationsField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decorations, tr) {
+    let next = decorations.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (effect.is(setOverlaysEffect)) {
+        const docLen = tr.state.doc.length;
+        const entries: Array<{ from: number; to: number; deco: Decoration }> =
+          [];
+        const {
+          findMatches,
+          activeFindIndex,
+          spellingIssues,
+          activeSpellingRange,
+        } = effect.value;
+
+        for (let i = 0; i < findMatches.length; i += 1) {
+          const m = findMatches[i];
+          if (m.from >= 0 && m.to > m.from && m.to <= docLen) {
+            entries.push({
+              from: m.from,
+              to: m.to,
+              deco: i === activeFindIndex ? activeFindMatchMark : findMatchMark,
+            });
+          }
+        }
+
+        for (const issue of spellingIssues) {
+          if (issue.from >= 0 && issue.to > issue.from && issue.to <= docLen) {
+            const isActive =
+              activeSpellingRange != null &&
+              activeSpellingRange.from === issue.from &&
+              activeSpellingRange.to === issue.to;
+            entries.push({
+              from: issue.from,
+              to: issue.to,
+              deco: isActive ? activeSpellErrorMark : spellErrorMark,
+            });
+          }
+        }
+
+        entries.sort((a, b) => a.from - b.from || a.to - b.to);
+        const builder = new RangeSetBuilder<Decoration>();
+        for (const entry of entries) {
+          builder.add(entry.from, entry.to, entry.deco);
+        }
+        next = builder.finish();
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 interface LaTeXEditorProps {
   value: string;
@@ -38,7 +123,25 @@ interface LaTeXEditorProps {
   fontSize?: number;
   jumpRequest: { line: number; seq: number } | null;
   insertRequest?: { text: string; seq: number } | null;
+  replaceRequest?: {
+    items: EditorReplacementItem[];
+    selectAfter?: { from: number; to: number } | null;
+    seq: number;
+  } | null;
+  focusRangeRequest?: { from: number; to: number; seq: number } | null;
+  findMatches?: EditorFindMatch[];
+  activeFindIndex?: number | null;
+  spellingIssues?: SpellingIssue[];
+  activeSpellingRange?: { from: number; to: number } | null;
   onCursorLineChange: (line: number) => void;
+  onSelectionChange?: (selectedText: string, headOffset: number) => void;
+  onOpenFindBar?: (withReplace: boolean) => void;
+  onFindNext?: () => void;
+  onFindPrev?: () => void;
+  onApplySpellingFix?: (issue: SpellingIssue, replacement: string) => void;
+  onReplaceAllSpellingWord?: (word: string, replacement: string) => void;
+  onIgnoreSpellingWord?: (word: string) => void;
+  onLearnSpellingWord?: (word: string) => void;
   onPasteImage?: (payload: ClipboardImagePaste) => void;
 }
 
@@ -360,7 +463,21 @@ export function LaTeXEditor({
   fontSize = 13.5,
   jumpRequest,
   insertRequest,
+  replaceRequest,
+  focusRangeRequest,
+  findMatches = [],
+  activeFindIndex = null,
+  spellingIssues = [],
+  activeSpellingRange = null,
   onCursorLineChange,
+  onSelectionChange,
+  onOpenFindBar,
+  onFindNext,
+  onFindPrev,
+  onApplySpellingFix,
+  onReplaceAllSpellingWord,
+  onIgnoreSpellingWord,
+  onLearnSpellingWord,
   onPasteImage,
 }: LaTeXEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -368,10 +485,42 @@ export function LaTeXEditor({
   const themeCompartment = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onCursorRef = useRef(onCursorLineChange);
+  const onSelectionRef = useRef(onSelectionChange);
+  const onOpenFindRef = useRef(onOpenFindBar);
+  const onFindNextRef = useRef(onFindNext);
+  const onFindPrevRef = useRef(onFindPrev);
   const onPasteImageRef = useRef(onPasteImage);
+  const spellingIssuesRef = useRef<SpellingIssue[]>(spellingIssues);
+
+  const [spellContextMenu, setSpellContextMenu] = useState<{
+    x: number;
+    y: number;
+    issue: SpellingIssue;
+    duplicateCount: number;
+  } | null>(null);
+
   onChangeRef.current = onChange;
   onCursorRef.current = onCursorLineChange;
+  onSelectionRef.current = onSelectionChange;
+  onOpenFindRef.current = onOpenFindBar;
+  onFindNextRef.current = onFindNext;
+  onFindPrevRef.current = onFindPrev;
   onPasteImageRef.current = onPasteImage;
+  spellingIssuesRef.current = spellingIssues;
+
+  useEffect(() => {
+    if (!spellContextMenu) return;
+    const dismiss = () => setSpellContextMenu(null);
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setSpellContextMenu(null);
+    };
+    window.addEventListener("click", dismiss);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", dismiss);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [spellContextMenu]);
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -383,11 +532,113 @@ export function LaTeXEditor({
         highlightActiveLine(),
         history(),
         lintGutter(),
+        overlayDecorationsField,
         latex3Language,
         autocompletion({ override: [latexCompletions] }),
-        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+        keymap.of([
+          {
+            key: "Mod-f",
+            run: () => {
+              if (onOpenFindRef.current) {
+                onOpenFindRef.current(false);
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: "Mod-h",
+            run: () => {
+              if (onOpenFindRef.current) {
+                onOpenFindRef.current(true);
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: "Mod-Alt-f",
+            run: () => {
+              if (onOpenFindRef.current) {
+                onOpenFindRef.current(true);
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: "F3",
+            run: () => {
+              if (onFindNextRef.current) {
+                onFindNextRef.current();
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: "Shift-F3",
+            run: () => {
+              if (onFindPrevRef.current) {
+                onFindPrevRef.current();
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: "Mod-g",
+            run: () => {
+              if (onFindNextRef.current) {
+                onFindNextRef.current();
+                return true;
+              }
+              return false;
+            },
+          },
+          {
+            key: "Mod-Alt-g",
+            run: () => {
+              if (onFindPrevRef.current) {
+                onFindPrevRef.current();
+                return true;
+              }
+              return false;
+            },
+          },
+          ...defaultKeymap,
+          ...historyKeymap,
+        ]),
         EditorView.lineWrapping,
         EditorView.domEventHandlers({
+          contextmenu(event, view) {
+            const issues = spellingIssuesRef.current;
+            if (!issues || issues.length === 0) return false;
+            const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+            if (pos == null) return false;
+            const hit = issues.find((i) => pos >= i.from && pos <= i.to);
+            if (!hit) return false;
+
+            event.preventDefault();
+            const duplicateCount = issues.filter(
+              (i) => i.word === hit.word
+            ).length;
+            const clampedX = Math.min(
+              event.clientX,
+              Math.max(16, window.innerWidth - 260)
+            );
+            const clampedY = Math.min(
+              event.clientY,
+              Math.max(16, window.innerHeight - 240)
+            );
+            setSpellContextMenu({
+              x: clampedX,
+              y: clampedY,
+              issue: hit,
+              duplicateCount,
+            });
+            return true;
+          },
           paste(event, view) {
             const items = event.clipboardData?.items;
             if (!items || !onPasteImageRef.current) return false;
@@ -429,9 +680,14 @@ export function LaTeXEditor({
             onChangeRef.current(update.state.doc.toString());
           }
           if (update.selectionSet || update.docChanged) {
-            const head = update.state.selection.main.head;
-            const line = update.state.doc.lineAt(head).number;
+            const sel = update.state.selection.main;
+            const line = update.state.doc.lineAt(sel.head).number;
             onCursorRef.current(line);
+            const selectedText =
+              sel.from < sel.to
+                ? update.state.doc.sliceString(sel.from, sel.to)
+                : "";
+            onSelectionRef.current?.(selectedText, sel.from);
           }
         }),
       ],
@@ -518,12 +774,141 @@ export function LaTeXEditor({
     view.focus();
   }, [insertRequest]);
 
+  // Apply single or batch Find & Replace / Spellcheck replacements in one undoable CodeMirror transaction
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !replaceRequest || replaceRequest.items.length === 0) return;
+    const docLen = view.state.doc.length;
+    const validChanges = replaceRequest.items.filter(
+      (item) => item.from >= 0 && item.to >= item.from && item.to <= docLen
+    );
+    if (validChanges.length === 0) return;
+    view.dispatch({
+      changes: validChanges,
+      ...(replaceRequest.selectAfter
+        ? {
+            selection: {
+              anchor: replaceRequest.selectAfter.from,
+              head: replaceRequest.selectAfter.to,
+            },
+            effects: EditorView.scrollIntoView(
+              replaceRequest.selectAfter.from,
+              { y: "center" }
+            ),
+          }
+        : {}),
+    });
+  }, [replaceRequest]);
+
+  // Scroll to active Find match or Spelling issue without stealing focus from the Find bar input
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !focusRangeRequest) return;
+    const docLen = view.state.doc.length;
+    const from = Math.max(0, Math.min(focusRangeRequest.from, docLen));
+    const to = Math.max(from, Math.min(focusRangeRequest.to, docLen));
+    view.dispatch({
+      selection: { anchor: from, head: to },
+      effects: EditorView.scrollIntoView(from, { y: "center" }),
+    });
+  }, [focusRangeRequest]);
+
+  // Push Find & Replace match highlights and UK English spelling squiggles into CodeMirror
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setOverlaysEffect.of({
+        findMatches,
+        activeFindIndex,
+        spellingIssues,
+        activeSpellingRange,
+      }),
+    });
+  }, [findMatches, activeFindIndex, spellingIssues, activeSpellingRange]);
+
   const isDarkTheme = (THEME_PALETTES[theme] ?? THEME_PALETTES.studioDark).isDark;
 
   return (
-    <div
-      ref={hostRef}
-      className={`editor-host ${isDarkTheme ? "editor-dark" : "editor-light"}`}
-    />
+    <>
+      <div
+        ref={hostRef}
+        className={`editor-host ${isDarkTheme ? "editor-dark" : "editor-light"}`}
+      />
+      {spellContextMenu && (
+        <div
+          className="spell-context-menu"
+          role="menu"
+          aria-label="English (UK) spelling suggestions"
+          style={{ left: spellContextMenu.x, top: spellContextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="spell-context-header">
+            Spelling (English UK) — “{spellContextMenu.issue.word}”
+          </div>
+          {spellContextMenu.issue.suggestions.length === 0 ? (
+            <div className="spell-context-empty">No UK English suggestions</div>
+          ) : (
+            <>
+              {spellContextMenu.issue.suggestions.slice(0, 5).map((sug) => (
+                <button
+                  key={sug}
+                  type="button"
+                  role="menuitem"
+                  className="spell-context-item"
+                  onClick={() => {
+                    onApplySpellingFix?.(spellContextMenu.issue, sug);
+                    setSpellContextMenu(null);
+                  }}
+                >
+                  Replace with <strong>“{sug}”</strong>
+                </button>
+              ))}
+              {spellContextMenu.duplicateCount > 1 &&
+                spellContextMenu.issue.suggestions[0] && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="spell-context-item"
+                    onClick={() => {
+                      onReplaceAllSpellingWord?.(
+                        spellContextMenu.issue.word,
+                        spellContextMenu.issue.suggestions[0]
+                      );
+                      setSpellContextMenu(null);
+                    }}
+                  >
+                    Replace All ({spellContextMenu.duplicateCount}) with{" "}
+                    <strong>“{spellContextMenu.issue.suggestions[0]}”</strong>
+                  </button>
+                )}
+            </>
+          )}
+          <div className="spell-context-divider" />
+          <button
+            type="button"
+            role="menuitem"
+            className="spell-context-item"
+            onClick={() => {
+              onIgnoreSpellingWord?.(spellContextMenu.issue.word);
+              setSpellContextMenu(null);
+            }}
+          >
+            Ignore “{spellContextMenu.issue.word}”
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="spell-context-item"
+            onClick={() => {
+              onLearnSpellingWord?.(spellContextMenu.issue.word);
+              setSpellContextMenu(null);
+            }}
+          >
+            Add “{spellContextMenu.issue.word}” to English (UK) Dictionary
+          </button>
+        </div>
+      )}
+    </>
   );
 }
