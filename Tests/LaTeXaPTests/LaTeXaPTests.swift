@@ -3153,4 +3153,363 @@ struct LaTeXaPTests {
             #expect(slice == issue.word)
         }
     }
+
+    @Test @MainActor func followCursorAutoSyncJumpsPDFAndSuppressesBackwardSyncBounce() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPFollowCursorTests-\(UUID().uuidString)", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPFollowCursorTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        vm.autoCompileEnabled = false
+
+        let box1 = SyncTeXBox(page: 1, inputID: 1, line: 10, xPt: 72, yTopPt: 140, widthPt: 220, heightPt: 12, depthPt: 3)
+        let box2 = SyncTeXBox(page: 2, inputID: 1, line: 45, xPt: 72, yTopPt: 360, widthPt: 240, heightPt: 12, depthPt: 3)
+        vm.synctexData = SyncTeXData(inputs: [1: "main.tex"], boxes: [box1, box2])
+
+        // Default is opt-in (false); moving cursor does not trigger forwardSyncBox when disabled
+        #expect(vm.autoSyncPDFToCursorEnabled == false)
+        vm.cursorLine = 10
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        #expect(vm.forwardSyncBox == nil)
+
+        // Enabling Follow Cursor immediately syncs PDF to current cursorLine and persists in UserDefaults
+        vm.autoSyncPDFToCursorEnabled = true
+        #expect(vm.forwardSyncBox == box1)
+
+        let vmReloaded = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        #expect(vmReloaded.autoSyncPDFToCursorEnabled == true)
+
+        // Moving cursor to line 45 automatically jumps forwardSyncBox to page 2 box2 after debounce
+        vm.forwardSyncBox = nil
+        vm.cursorLine = 45
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        #expect(vm.forwardSyncBox == box2)
+
+        // Editing `.bib` buffer does not misfire SyncTeX forward jumps
+        vm.forwardSyncBox = nil
+        vm.activeEditorTarget = .bib
+        vm.cursorLine = 10
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        #expect(vm.forwardSyncBox == nil)
+
+        // Backward SyncTeX (PDF -> Editor click) updates jumpToLineRequest without bouncing forwardSyncBox back
+        vm.activeEditorTarget = .tex
+        vm.forwardSyncBox = nil
+        vm.handleBackwardSync(page: 1, xPt: 80, yTopPt: 138)
+        #expect(vm.jumpToLineRequest == 10)
+        vm.cursorLine = 45
+        vm.handleBackwardSync(page: 1, xPt: 80, yTopPt: 138)
+        vm.cursorLine = 10 // Simulates editor responding to jumpToLineRequest = 10
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        #expect(vm.forwardSyncBox == nil)
+    }
+
+    // MARK: - Native ARM64 Local Commit LLM & LaTeX Diff Summarizer Tests
+
+    @Test func latexCommitDiffSummarizerDetectsSectionsBibEntriesFiguresAndTruncatesLargeDiffs() {
+        let source = """
+        \\documentclass{article}
+        \\begin{document}
+        \\section{Introduction}
+        Initial background paragraph.
+
+        \\section{Methodology}
+        We formulate our convergence theorem:
+        \\begin{equation}
+        E = mc^2
+        \\end{equation}
+        \\includegraphics[width=0.8\\textwidth]{figures/architecture.pdf}
+        As shown in \\parencite{knuth1984}.
+        \\end{document}
+        """
+
+        let longParagraph = String(repeating: " Detailed empirical derivation of matrix bounds.", count: 180)
+        let unifiedDiff = """
+        diff --git a/.latexap-workspace.json b/.latexap-workspace.json
+        +++ b/.latexap-workspace.json
+        @@ -1,2 +1,2 @@
+        +"updatedAt": "2026-12-20T11:00:00Z"
+        diff --git a/projects/paper/main.pdf b/projects/paper/main.pdf
+        Binary files a/projects/paper/main.pdf and b/projects/paper/main.pdf differ
+        diff --git a/projects/paper/main.tex b/projects/paper/main.tex
+        --- a/projects/paper/main.tex
+        +++ b/projects/paper/main.tex
+        @@ -7,2 +7,8 @@
+         We formulate our convergence theorem:
+        +\\begin{equation}
+        +E = mc^2
+        +\\end{equation}
+        +\\includegraphics[width=0.8\\textwidth]{figures/architecture.pdf}
+        +As shown in \\parencite{knuth1984}.
+        +\(longParagraph)
+        diff --git a/projects/paper/references.bib b/projects/paper/references.bib
+        --- a/projects/paper/references.bib
+        +++ b/projects/paper/references.bib
+        @@ -1,0 +1,5 @@
+        +@article{knuth1984,
+        +  author = {Donald E. Knuth},
+        +  title = {Literate Programming},
+        +  year = {1984}
+        +}
+        """
+
+        let raw = ProjectGitDiffRaw(
+            projectDisplayName: "Thesis Paper",
+            projectRelativePath: "projects/paper",
+            changedFiles: [
+                GitFileChange(relativePath: "projects/paper/main.tex", status: "M"),
+                GitFileChange(relativePath: "projects/paper/references.bib", status: "M"),
+                GitFileChange(relativePath: "projects/paper/main.pdf", status: "M")
+            ],
+            unifiedDiff: unifiedDiff
+        )
+
+        let summary = LaTeXCommitDiffSummarizer.summarize(rawDiff: raw, currentSourceText: source)
+        #expect(summary.touchedSections == ["Methodology"])
+        #expect(summary.addedBibKeys == ["knuth1984"])
+        #expect(summary.citedKeysAdded == ["knuth1984"])
+        #expect(summary.addedFigures.contains("architecture.pdf"))
+        #expect(summary.modifiedMathBlocksCount > 0)
+        #expect(summary.semanticBadges.contains("§ Methodology"))
+        #expect(summary.semanticBadges.contains("+1 BibTeX"))
+        #expect(summary.semanticBadges.contains("+1 Figure"))
+        #expect(summary.semanticBadges.contains("Math"))
+        #expect(!summary.promptContext.contains(".latexap-workspace.json"))
+        #expect(summary.promptContext.count <= LaTeXCommitDiffSummarizer.maxPromptDiffCharacters + 900)
+        #expect(summary.heuristicSuggestion.subject.contains("Methodology"))
+    }
+
+    @Test func localCommitLLMSanitizerCleansThinkBlocksMarkdownQuotesAndLongSubjects() {
+        let rawQwen3 = """
+        <think>
+        The user modified the Methodology section and added knuth1984 to references.bib.
+        </think>
+        ```text
+        Suggested commit message: "Revisions: Expand Methodology equation proof and cite knuth1984."
+        ```<|im_end|>
+        """
+        let cleaned = LocalCommitLLMService.sanitizeCommitSuggestion(
+            rawOutput: rawQwen3,
+            engineBadge: "Qwen3-0.6B • Metal",
+            fallbackSubject: "Revisions: Update paper"
+        )
+        #expect(cleaned.isLLMGenerated == true)
+        #expect(cleaned.subject == "Revisions: Expand Methodology equation proof and cite knuth1984")
+        #expect(cleaned.details == nil)
+
+        // Overlong subject (>72 chars) is truncated cleanly at a word boundary
+        let overlong = "Revisions: Comprehensively rewrite the Theoretical Framework section with asymptotic convergence guarantees and new proofs"
+        let truncated = LocalCommitLLMService.sanitizeCommitSuggestion(
+            rawOutput: overlong,
+            engineBadge: "Qwen2.5-1.5B • Metal",
+            fallbackSubject: "Fallback"
+        )
+        #expect(truncated.subject.count <= 72)
+        #expect(truncated.subject.hasSuffix("…"))
+
+        // Empty / unclosed think output falls back safely to deterministic LaTeX diff subject
+        let broken = "<think>Still thinking without closing..."
+        let fallback = LocalCommitLLMService.sanitizeCommitSuggestion(
+            rawOutput: broken,
+            engineBadge: "Qwen3-0.6B • Metal",
+            fallbackSubject: "Citations: Add knuth1984 to bibliography"
+        )
+        #expect(fallback.isLLMGenerated == false)
+        #expect(fallback.subject == "Citations: Add knuth1984 to bibliography")
+    }
+
+    @Test func localCommitLLMServiceRejectsNonLoopbackOllamaAndVerifiesSHA256Checksums() async throws {
+        #expect(LocalCommitLLMService.isValidLoopbackOllamaBaseURL(URL(string: "http://127.0.0.1:11434")!) == true)
+        #expect(LocalCommitLLMService.isValidLoopbackOllamaBaseURL(URL(string: "http://localhost:11434")!) == true)
+        #expect(LocalCommitLLMService.isValidLoopbackOllamaBaseURL(URL(string: "https://api.openai.com/v1")!) == false)
+        #expect(LocalCommitLLMService.isValidLoopbackOllamaBaseURL(URL(string: "http://192.168.1.42:11434")!) == false)
+        #expect(LocalCommitLLMService.isValidLoopbackOllamaBaseURL(URL(string: "file:///tmp/socket")!) == false)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPLLMSecurity-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sampleFile = tempDir.appendingPathComponent("weights.bin")
+        try Data("latexap-apple-silicon-metal".utf8).write(to: sampleFile)
+        let digest = try LocalCommitLLMService.computeSHA256Hex(of: sampleFile)
+        #expect(digest.count == 64)
+        #expect(try LocalCommitLLMService.verifySHA256(of: sampleFile, expectedHex: digest) == true)
+        #expect(try LocalCommitLLMService.verifySHA256(
+            of: sampleFile,
+            expectedHex: String(repeating: "0", count: 64)
+        ) == false)
+
+        // Non-loopback Ollama URL returns zero models without making external network calls
+        let remoteBlockedService = LocalCommitLLMService(
+            storageDirectory: tempDir.appendingPathComponent("Store"),
+            ollamaBaseURL: URL(string: "https://evil.example.com:11434")!
+        )
+        let detected = await remoteBlockedService.detectLocalOllamaModels()
+        #expect(detected.isEmpty)
+    }
+
+    @Test @MainActor func commitSuggestionDialogPopulatesFromMockLLMAndPreservesManualUserEdits() async throws {
+        actor ControlledMockCommitLLM: CommitMessageGenerating {
+            nonisolated let isAppleSiliconNative: Bool = true
+            var callCount = 0
+            var delayNanoseconds: UInt64 = 80_000_000
+
+            func setDelay(_ ns: UInt64) {
+                delayNanoseconds = ns
+            }
+
+            func storageDirectoryURL() async -> URL {
+                FileManager.default.temporaryDirectory
+            }
+
+            func installedPresets() async -> Set<LocalGGUFModelPreset> {
+                [.qwen25_1_5b_q4km]
+            }
+
+            func currentInstallState(for preset: LocalGGUFModelPreset) async -> LocalLLMInstallState {
+                .ready(preset: preset)
+            }
+
+            func detectLocalOllamaModels() async -> [String] {
+                []
+            }
+
+            func installModelPreset(
+                _ preset: LocalGGUFModelPreset,
+                onProgress: @Sendable @escaping (LocalLLMInstallState) -> Void
+            ) async throws {
+                onProgress(.ready(preset: preset))
+            }
+
+            func deleteModelPreset(_ preset: LocalGGUFModelPreset) async throws {}
+
+            func generateCommitSuggestion(
+                for summary: LaTeXCommitDiffSummary,
+                preference: LocalLLMBackendPreference,
+                ggufPreset: LocalGGUFModelPreset,
+                preferredOllamaModel: String?
+            ) async -> CommitMessageSuggestion {
+                callCount += 1
+                let idx = callCount
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+                return CommitMessageSuggestion(
+                    subject: "Revisions: Prove Methodology bound (#\(idx))",
+                    details: nil,
+                    engineBadge: "Qwen2.5-1.5B • Metal",
+                    isLLMGenerated: true
+                )
+            }
+        }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPCommitDialogTests-\(UUID().uuidString)", isDirectory: true)
+        let bareRemoteURL = tempRoot.appendingPathComponent("remote.git", isDirectory: true)
+        let reposStorageURL = tempRoot.appendingPathComponent("ReposStorage", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: bareRemoteURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: reposStorageURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+
+        let suiteName = "LaTeXaPCommitDialogTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let initProc = Process()
+        initProc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        initProc.arguments = ["init", "--bare", "--initial-branch=main", bareRemoteURL.path]
+        try initProc.run()
+        initProc.waitUntilExit()
+
+        let mockLLM = ControlledMockCommitLLM()
+        let credStore = InMemoryGitCredentialStore()
+        let gitService = GitRepositoryService(
+            repositoriesRootDirectory: reposStorageURL,
+            credentialStore: credStore,
+            allowLocalTestBareRemotes: true
+        )
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false,
+            gitRepositoryService: gitService,
+            gitCredentialStore: credStore,
+            commitLLMService: mockLLM
+        )
+        vm.autoCompileEnabled = false
+
+        await vm.connectGitHubRepository(
+            remoteURL: bareRemoteURL.path,
+            branch: "main",
+            authMethod: .sshKey,
+            autoPushOnSave: false,
+            includePDFsInCommits: false
+        )
+        #expect(vm.activeRepo != nil)
+
+        await vm.createProjectInActiveRepo(displayName: "ARM LLM Paper")
+        #expect(vm.activeProject != nil)
+
+        // Make edits to Methodology section and references.bib
+        vm.sourceText = """
+        \\documentclass{article}
+        \\begin{document}
+        \\section{Methodology}
+        Added new convergence bound derivation.
+        \\end{document}
+        """
+        vm.managedBibContent = "@article{knuth1984, author={Knuth, D.}, title={Literate Programming}, year={1984}}"
+
+        // Open Commit Suggestion Dialog -> immediately seeds heuristic draft, then upgrades to Metal LLM suggestion
+        await vm.presentCommitSuggestionDialog(asModalSheet: true, skipIfNoChanges: true)
+        #expect(vm.showCommitSuggestionSheet == true)
+        #expect(vm.commitDiffSemanticBadges.contains("§ Methodology"))
+
+        try? await Task.sleep(nanoseconds: 160_000_000)
+        #expect(vm.commitMessageDraft == "Revisions: Prove Methodology bound (#1)")
+        #expect(vm.commitSuggestionIsFromLLM == true)
+        #expect(vm.commitSuggestionEngineBadge == "Qwen2.5-1.5B • Metal")
+
+        // If user starts typing manually while regeneration is in flight, async LLM completion must NOT clobber user's text
+        await mockLLM.setDelay(140_000_000)
+        vm.sourceText += "\n% minor tweak\n"
+        await vm.presentCommitSuggestionDialog(asModalSheet: true, skipIfNoChanges: false)
+        vm.commitMessageDraft = "Draft: My handwritten milestone note"
+        #expect(vm.hasUserEditedCommitDraftManually == true)
+        try? await Task.sleep(nanoseconds: 220_000_000)
+        #expect(vm.commitMessageDraft == "Draft: My handwritten milestone note")
+
+        // Explicit click on Regenerate intentionally replaces draft with a fresh LLM suggestion
+        await mockLLM.setDelay(40_000_000)
+        vm.regenerateCommitMessageSuggestion()
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        #expect(vm.commitMessageDraft == "Revisions: Prove Methodology bound (#3)")
+
+        // Committing records the descriptive LLM-generated commit message in Git history
+        await vm.saveAndCommitCurrentProject(customMessage: vm.commitMessageDraft, pushImmediately: false)
+        vm.dismissCommitSuggestionDialog()
+        #expect(vm.showCommitSuggestionSheet == false)
+        #expect(vm.projectCommitHistory.first?.message == "Revisions: Prove Methodology bound (#3)")
+    }
 }

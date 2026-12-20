@@ -470,6 +470,63 @@ public actor GitRepositoryService {
         return Self.parsePorcelainStatus(result.stdout)
     }
 
+    public func projectDiffContext(
+        in repoURL: URL,
+        project: AcademicProjectDescriptor
+    ) async throws -> ProjectGitDiffRaw {
+        guard GitHubWorkspaceValidator.isValidProjectSlug(project.slug) else {
+            throw GitStorageError.invalidProjectSlug("Invalid project slug '\(project.slug)'.")
+        }
+        let relProjectDir = "projects/\(project.slug)"
+        let projectDir = repoURL.appendingPathComponent(relProjectDir, isDirectory: true).standardizedFileURL
+        try assertContained(projectDir, inside: repoURL)
+
+        let files = try await changedFiles(in: repoURL, projectRelativePath: relProjectDir)
+
+        var diffRes = try await runGit(
+            arguments: ["diff", "HEAD", "--no-color", "--unified=1", "--", relProjectDir],
+            in: repoURL,
+            authMethod: .sshKey,
+            token: nil,
+            allowNonZeroExit: true
+        )
+        if diffRes.exitCode != 0 {
+            diffRes = try await runGit(
+                arguments: ["diff", "--no-color", "--unified=1", "--", relProjectDir],
+                in: repoURL,
+                authMethod: .sshKey,
+                token: nil,
+                allowNonZeroExit: true
+            )
+        }
+
+        var untrackedExcerpts: [String: String] = [:]
+        for change in files where change.status == "??" || change.status == "A" {
+            let lower = change.fileName.lowercased()
+            guard lower.hasSuffix(".tex") || lower.hasSuffix(".bib") || lower.hasSuffix(".sty") || lower.hasSuffix(".cls") else {
+                continue
+            }
+            let fileURL = repoURL.appendingPathComponent(change.relativePath).standardizedFileURL
+            guard !isSymbolicLink(fileURL),
+                  (try? assertContained(fileURL, inside: projectDir)) != nil,
+                  let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  vals.isRegularFile == true,
+                  Int64(vals.fileSize ?? 0) <= 512_000,
+                  let rawText = try? String(contentsOf: fileURL, encoding: .utf8) else {
+                continue
+            }
+            untrackedExcerpts[change.relativePath] = String(rawText.prefix(1_600))
+        }
+
+        return ProjectGitDiffRaw(
+            projectDisplayName: project.displayName,
+            projectRelativePath: relProjectDir,
+            changedFiles: files,
+            unifiedDiff: diffRes.stdout,
+            untrackedExcerpts: untrackedExcerpts
+        )
+    }
+
     public func commitProjectChanges(
         in repoURL: URL,
         connection: GitHubRepoConnection,

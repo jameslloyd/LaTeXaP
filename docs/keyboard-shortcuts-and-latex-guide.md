@@ -27,6 +27,7 @@
 | :--- | :--- | :--- | :--- |
 | **Compile Now (Full Tectonic Pass)** | `⌘B` | `Ctrl+B` | **Home → Compile** |
 | **Forward SyncTeX (Editor → PDF)** | `⇧⌘J` | `Ctrl+Shift+J` | **Home → Sync PDF** |
+| **Follow Cursor in PDF (Auto-SyncTeX)** | `⌥⌘J` | `Ctrl+Alt+J` | **Home → Follow Cursor** & PDF Header |
 | **Backward SyncTeX (PDF → Editor)** | `⌘-Click` *(or Double-Click)* | `Ctrl+Click` *(or Double-Click)* | Click directly in PDF Preview |
 | **Quick Citation Picker & CrossRef** | `⇧⌘K` | `Ctrl+Shift+K` | **Home → Cite** / **Insert → Citation** |
 | **Paste Clipboard Image as Figure** | `⌘V` *(with image on clipboard)* | `Ctrl+V` *(with image on clipboard)* | Code Editor |

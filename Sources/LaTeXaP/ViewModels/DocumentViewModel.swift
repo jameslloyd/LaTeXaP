@@ -27,7 +27,23 @@ public final class DocumentViewModel: ObservableObject {
     public static let pdfZoomStep: CGFloat = 0.15
 
     @Published public var currentFileURL: URL?
-    @Published public var cursorLine: Int = 1
+    @Published public var cursorLine: Int = 1 {
+        didSet {
+            if cursorLine != oldValue {
+                handleCursorLineChanged(to: cursorLine)
+            }
+        }
+    }
+    @Published public var autoSyncPDFToCursorEnabled: Bool = false {
+        didSet {
+            userDefaults.set(autoSyncPDFToCursorEnabled, forKey: Self.autoSyncPDFToCursorDefaultsKey)
+            if autoSyncPDFToCursorEnabled, !oldValue, activeEditorTarget == .tex {
+                triggerForwardSync()
+            } else if !autoSyncPDFToCursorEnabled {
+                autoForwardSyncTask?.cancel()
+            }
+        }
+    }
     @Published public var jumpToLineRequest: Int?
     @Published public var forwardSyncBox: SyncTeXBox?
     @Published public var pdfZoomScale: CGFloat = 1.0
@@ -160,6 +176,9 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var activeEditorTarget: EditorBufferTarget = .tex {
         didSet {
             if activeEditorTarget != oldValue {
+                if activeEditorTarget != .tex {
+                    autoForwardSyncTask?.cancel()
+                }
                 if editorBarMode == .find || editorBarMode == .findAndReplace {
                     recomputeFindMatches(preserveActiveLocation: false)
                 }
@@ -261,9 +280,16 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var projectCommitHistory: [GitCommitRecord] = []
     @Published public var showRepoSetupSheet: Bool = false
     @Published public var showCommitMessagePopover: Bool = false
+    @Published public var showCommitSuggestionSheet: Bool = false
     @Published public var showProjectHistorySheet: Bool = false
     @Published public var showNewRepoProjectSheet: Bool = false
-    @Published public var commitMessageDraft: String = ""
+    @Published public var commitMessageDraft: String = "" {
+        didSet {
+            if commitMessageDraft != oldValue, !isProgrammaticCommitDraftUpdate {
+                hasUserEditedCommitDraftManually = true
+            }
+        }
+    }
     @Published public var commitPushImmediately: Bool = true
     @Published public var hasUnsavedBufferEdits: Bool = false
     @Published public var repoStatusMessage: String?
@@ -272,9 +298,43 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var authenticatedGitHubUser: GitHubAuthenticatedUser?
     @Published public var looseRepoTeXFiles: [String] = []
 
+    // MARK: - Native Apple Silicon On-Device LLM Commit Assistant State
+    @Published public var suggestCommitDialogOnSave: Bool = true {
+        didSet {
+            userDefaults.set(suggestCommitDialogOnSave, forKey: Self.suggestCommitDialogOnSaveKey)
+        }
+    }
+    @Published public var localLLMBackendPreference: LocalLLMBackendPreference = .automatic {
+        didSet {
+            userDefaults.set(localLLMBackendPreference.rawValue, forKey: Self.localLLMBackendPreferenceKey)
+        }
+    }
+    @Published public var selectedGGUFModelPreset: LocalGGUFModelPreset = .qwen25_1_5b_q4km {
+        didSet {
+            userDefaults.set(selectedGGUFModelPreset.rawValue, forKey: Self.selectedGGUFModelPresetKey)
+            Task { [weak self] in
+                await self?.refreshLocalLLMStatus()
+            }
+        }
+    }
+    @Published public var selectedOllamaModel: String = "" {
+        didSet {
+            userDefaults.set(selectedOllamaModel, forKey: Self.selectedOllamaModelKey)
+        }
+    }
+    @Published public private(set) var installedGGUFModels: Set<LocalGGUFModelPreset> = []
+    @Published public private(set) var localLLMInstallState: LocalLLMInstallState = .notInstalled
+    @Published public private(set) var detectedOllamaModels: [String] = []
+    @Published public private(set) var isGeneratingCommitSuggestion: Bool = false
+    @Published public private(set) var commitSuggestionEngineBadge: String? = nil
+    @Published public private(set) var commitSuggestionIsFromLLM: Bool = false
+    @Published public private(set) var commitDiffSemanticBadges: [String] = []
+    @Published public private(set) var hasUserEditedCommitDraftManually: Bool = false
+
     private static let editorFontNameDefaultsKey = "LaTeXaP.editorFontName"
     private static let editorFontSizeDefaultsKey = "LaTeXaP.editorFontSize"
     private static let autoCompileEnabledDefaultsKey = "LaTeXaP.autoCompileEnabled"
+    private static let autoSyncPDFToCursorDefaultsKey = "LaTeXaP.autoSyncPDFToCursorEnabled"
     private static let autoUpdateEnabledDefaultsKey = "LaTeXaP.autoUpdateEnabled"
     private static let editorThemeDefaultsKey = "LaTeXaP.editorTheme"
     private static let useLightEditorBackgroundDefaultsKey = "LaTeXaP.useLightEditorBackground"
@@ -286,15 +346,26 @@ public final class DocumentViewModel: ObservableObject {
     private static let connectedGitHubReposKey = "LaTeXaP.connectedGitHubRepos"
     private static let activeGitHubRepoIDKey = "LaTeXaP.activeGitHubRepoID"
     private static let activeGitHubProjectIDKey = "LaTeXaP.activeGitHubProjectID"
+    private static let suggestCommitDialogOnSaveKey = "LaTeXaP.suggestCommitDialogOnSave"
+    private static let localLLMBackendPreferenceKey = "LaTeXaP.localLLMBackendPreference"
+    private static let selectedGGUFModelPresetKey = "LaTeXaP.selectedGGUFModelPreset"
+    private static let selectedOllamaModelKey = "LaTeXaP.selectedOllamaModel"
 
     private let tectonicService = TectonicService()
     private let fontLibraryService: FontLibraryService
     private let gitRepositoryService: GitRepositoryService
     private let gitCredentialStore: any GitCredentialStore
+    private let commitLLMService: any CommitMessageGenerating
     private let userDefaults: UserDefaults
     public let tempFiguresDirectory: URL
     private var debounceTask: Task<Void, Never>?
     private var metadataDebounceTask: Task<Void, Never>?
+    private var autoForwardSyncTask: Task<Void, Never>?
+    private var commitSuggestionTask: Task<Void, Never>?
+    private var modelInstallTask: Task<Void, Never>?
+    private var latestCommitDiffSummary: LaTeXCommitDiffSummary?
+    private var isProgrammaticCommitDraftUpdate: Bool = false
+    private var suppressedAutoForwardSyncLine: Int?
     private var latestSyncTeXURL: URL?
     private var lastCompilerDiagnostics: [LaTeXDiagnostic] = []
     private var lastRenderedPageCount: Int = 0
@@ -318,12 +389,14 @@ public final class DocumentViewModel: ObservableObject {
         tempFiguresDirectory: URL? = nil,
         compileOnInit: Bool = true,
         gitRepositoryService: GitRepositoryService = GitRepositoryService(),
-        gitCredentialStore: any GitCredentialStore = GitKeychainService.shared
+        gitCredentialStore: any GitCredentialStore = GitKeychainService.shared,
+        commitLLMService: any CommitMessageGenerating = LocalCommitLLMService()
     ) {
         self.fontLibraryService = fontLibraryService
         self.userDefaults = userDefaults
         self.gitRepositoryService = gitRepositoryService
         self.gitCredentialStore = gitCredentialStore
+        self.commitLLMService = commitLLMService
         if let tempFiguresDirectory {
             self.tempFiguresDirectory = tempFiguresDirectory.standardizedFileURL
         } else {
@@ -346,6 +419,9 @@ public final class DocumentViewModel: ObservableObject {
         }
         if userDefaults.object(forKey: Self.autoCompileEnabledDefaultsKey) != nil {
             self.autoCompileEnabled = userDefaults.bool(forKey: Self.autoCompileEnabledDefaultsKey)
+        }
+        if userDefaults.object(forKey: Self.autoSyncPDFToCursorDefaultsKey) != nil {
+            self.autoSyncPDFToCursorEnabled = userDefaults.bool(forKey: Self.autoSyncPDFToCursorDefaultsKey)
         }
         if userDefaults.object(forKey: Self.autoUpdateEnabledDefaultsKey) != nil {
             self.autoUpdateEnabled = userDefaults.bool(forKey: Self.autoUpdateEnabledDefaultsKey)
@@ -380,6 +456,20 @@ public final class DocumentViewModel: ObservableObject {
         if let storedLearned = userDefaults.stringArray(forKey: Self.learnedSpellingWordsKey) {
             self.learnedSpellingWords = Set(storedLearned)
         }
+        if userDefaults.object(forKey: Self.suggestCommitDialogOnSaveKey) != nil {
+            self.suggestCommitDialogOnSave = userDefaults.bool(forKey: Self.suggestCommitDialogOnSaveKey)
+        }
+        if let storedPrefRaw = userDefaults.string(forKey: Self.localLLMBackendPreferenceKey),
+           let storedPref = LocalLLMBackendPreference(rawValue: storedPrefRaw) {
+            self.localLLMBackendPreference = storedPref
+        }
+        if let storedPresetRaw = userDefaults.string(forKey: Self.selectedGGUFModelPresetKey),
+           let storedPreset = LocalGGUFModelPreset(rawValue: storedPresetRaw) {
+            self.selectedGGUFModelPreset = storedPreset
+        }
+        if let storedOllama = userDefaults.string(forKey: Self.selectedOllamaModelKey) {
+            self.selectedOllamaModel = storedOllama
+        }
 
         if let repoData = userDefaults.data(forKey: Self.connectedGitHubReposKey),
            let decodedRepos = try? JSONDecoder().decode([GitHubRepoConnection].self, from: repoData) {
@@ -403,6 +493,9 @@ public final class DocumentViewModel: ObservableObject {
                     await self?.restoreActiveRepoOnLaunch(repoToRestore)
                 }
             }
+            Task { [weak self] in
+                await self?.refreshLocalLLMStatus()
+            }
             Task {
                 await compileNow()
             }
@@ -413,6 +506,9 @@ public final class DocumentViewModel: ObservableObject {
 
     deinit {
         metadataDebounceTask?.cancel()
+        autoForwardSyncTask?.cancel()
+        commitSuggestionTask?.cancel()
+        modelInstallTask?.cancel()
         backgroundSyncTask?.cancel()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -766,9 +862,28 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
+    private func handleCursorLineChanged(to newLine: Int) {
+        autoForwardSyncTask?.cancel()
+        if suppressedAutoForwardSyncLine == newLine {
+            suppressedAutoForwardSyncLine = nil
+            return
+        }
+        suppressedAutoForwardSyncLine = nil
+        guard autoSyncPDFToCursorEnabled, activeEditorTarget == .tex else { return }
+        autoForwardSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000) // 120ms debounce keeps rapid arrow-key navigation smooth
+            guard !Task.isCancelled, let self, self.autoSyncPDFToCursorEnabled, self.activeEditorTarget == .tex else {
+                return
+            }
+            self.triggerForwardSync()
+        }
+    }
+
     public func handleBackwardSync(page: Int, xPt: Double, yTopPt: Double) {
         guard let sync = resolvedSyncTeXData() else { return }
         if let line = sync.backwardSearch(page: page, xPt: xPt, yTopPt: yTopPt) {
+            autoForwardSyncTask?.cancel()
+            suppressedAutoForwardSyncLine = (line == cursorLine) ? nil : line
             jumpToLineRequest = line
         }
     }
@@ -2246,8 +2361,14 @@ public final class DocumentViewModel: ObservableObject {
 
     public func saveDocument() {
         if activeRepo != nil && activeProject != nil {
-            Task { [weak self] in
-                await self?.saveAndCommitCurrentProject(customMessage: nil, pushImmediately: nil)
+            if suggestCommitDialogOnSave {
+                Task { [weak self] in
+                    await self?.presentCommitSuggestionDialog(asModalSheet: true, skipIfNoChanges: true)
+                }
+            } else {
+                Task { [weak self] in
+                    await self?.saveAndCommitCurrentProject(customMessage: nil, pushImmediately: nil)
+                }
             }
         } else {
             saveTexFile(saveAs: false)
@@ -2727,7 +2848,39 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func prepareCustomCommitPopover() async {
+        await presentCommitSuggestionDialog(asModalSheet: true, skipIfNoChanges: false)
+    }
+
+    public var isAppleSiliconLocalLLMSupported: Bool {
+        commitLLMService.isAppleSiliconNative
+    }
+
+    public var hasActiveLocalLLMBackend: Bool {
+        if localLLMBackendPreference == .heuristicOnly {
+            return false
+        }
+        return !installedGGUFModels.isEmpty || !detectedOllamaModels.isEmpty
+    }
+
+    public func setProgrammaticCommitDraft(_ draft: String) {
+        isProgrammaticCommitDraftUpdate = true
+        commitMessageDraft = draft
+        isProgrammaticCommitDraftUpdate = false
+    }
+
+    public func dismissCommitSuggestionDialog() {
+        commitSuggestionTask?.cancel()
+        isGeneratingCommitSuggestion = false
+        showCommitSuggestionSheet = false
+        showCommitMessagePopover = false
+    }
+
+    public func presentCommitSuggestionDialog(
+        asModalSheet: Bool = true,
+        skipIfNoChanges: Bool = false
+    ) async {
         guard let repo = activeRepo, let project = activeProject else { return }
+        commitSuggestionTask?.cancel()
         do {
             let repoURL = try await gitRepositoryService.localRepositoryURL(for: repo)
             guard let paths = Self.validatedProjectFilePaths(in: repoURL, project: project) else {
@@ -2742,12 +2895,154 @@ public final class DocumentViewModel: ObservableObject {
             if hadBufferEdits || hasOtherChanges || !FileManager.default.fileExists(atPath: targetPDFURL.path) {
                 await ensureProjectPDFStagedIfNeeded(mainTexURL: paths.mainURL, repo: repo)
             }
-            pendingProjectChanges = try await gitRepositoryService.changedFiles(in: repoURL, projectRelativePath: project.relativePath)
-            commitMessageDraft = GitHubWorkspaceValidator.defaultCommitMessage(projectName: project.displayName)
+
+            let rawDiff = try await gitRepositoryService.projectDiffContext(in: repoURL, project: project)
+            pendingProjectChanges = rawDiff.changedFiles
+            if skipIfNoChanges && rawDiff.changedFiles.isEmpty {
+                repoStatusMessage = "No changes to commit in \(project.displayName)."
+                return
+            }
+
+            let summary = LaTeXCommitDiffSummarizer.summarize(rawDiff: rawDiff, currentSourceText: sourceText)
+            latestCommitDiffSummary = summary
+            commitDiffSemanticBadges = summary.semanticBadges
             commitPushImmediately = repo.autoPushOnSave
-            showCommitMessagePopover = true
+            hasUserEditedCommitDraftManually = false
+
+            if rawDiff.changedFiles.isEmpty {
+                setProgrammaticCommitDraft(GitHubWorkspaceValidator.defaultCommitMessage(projectName: project.displayName))
+                commitSuggestionEngineBadge = "No Uncommitted Changes"
+                commitSuggestionIsFromLLM = false
+                isGeneratingCommitSuggestion = false
+            } else {
+                setProgrammaticCommitDraft(summary.heuristicSuggestion.combinedCommitMessage)
+                commitSuggestionEngineBadge = summary.heuristicSuggestion.engineBadge
+                commitSuggestionIsFromLLM = false
+            }
+
+            if asModalSheet {
+                showCommitMessagePopover = false
+                showCommitSuggestionSheet = true
+            } else {
+                showCommitSuggestionSheet = false
+                showCommitMessagePopover = true
+            }
+
+            await refreshLocalLLMStatus()
+
+            if !rawDiff.changedFiles.isEmpty, localLLMBackendPreference != .heuristicOnly {
+                startAsyncCommitSuggestionGeneration(for: summary, forceOverwriteUserEdits: false)
+            }
         } catch {
             repoStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func regenerateCommitMessageSuggestion() {
+        guard let summary = latestCommitDiffSummary else { return }
+        hasUserEditedCommitDraftManually = false
+        startAsyncCommitSuggestionGeneration(for: summary, forceOverwriteUserEdits: true)
+    }
+
+    private func startAsyncCommitSuggestionGeneration(
+        for summary: LaTeXCommitDiffSummary,
+        forceOverwriteUserEdits: Bool
+    ) {
+        commitSuggestionTask?.cancel()
+        isGeneratingCommitSuggestion = true
+        let pref = localLLMBackendPreference
+        let preset = selectedGGUFModelPreset
+        let ollamaModel = selectedOllamaModel.isEmpty ? detectedOllamaModels.first : selectedOllamaModel
+        let service = commitLLMService
+
+        commitSuggestionTask = Task { [weak self] in
+            let suggestion = await service.generateCommitSuggestion(
+                for: summary,
+                preference: pref,
+                ggufPreset: preset,
+                preferredOllamaModel: ollamaModel
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.isGeneratingCommitSuggestion = false
+            if forceOverwriteUserEdits || !self.hasUserEditedCommitDraftManually {
+                self.setProgrammaticCommitDraft(suggestion.combinedCommitMessage)
+                self.commitSuggestionEngineBadge = suggestion.engineBadge
+                self.commitSuggestionIsFromLLM = suggestion.isLLMGenerated
+            }
+        }
+    }
+
+    public func refreshLocalLLMStatus() async {
+        let installed = await commitLLMService.installedPresets()
+        installedGGUFModels = installed
+        if !localLLMInstallState.isInstalling {
+            localLLMInstallState = await commitLLMService.currentInstallState(for: selectedGGUFModelPreset)
+        }
+        let ollama = await commitLLMService.detectLocalOllamaModels()
+        detectedOllamaModels = ollama
+        if selectedOllamaModel.isEmpty, let first = ollama.first {
+            selectedOllamaModel = first
+        }
+    }
+
+    public func installSelectedGGUFModel(_ preset: LocalGGUFModelPreset? = nil) {
+        let targetPreset = preset ?? selectedGGUFModelPreset
+        if selectedGGUFModelPreset != targetPreset {
+            selectedGGUFModelPreset = targetPreset
+        }
+        modelInstallTask?.cancel()
+        localLLMInstallState = .installing(progress: 0.01, stepDescription: "Preparing \(targetPreset.shortName) download…")
+        let service = commitLLMService
+
+        modelInstallTask = Task { [weak self] in
+            do {
+                try await service.installModelPreset(targetPreset) { [weak self] state in
+                    Task { @MainActor [weak self] in
+                        self?.localLLMInstallState = state
+                    }
+                }
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshLocalLLMStatus()
+                self.localLLMInstallState = .ready(preset: targetPreset)
+                // If the Commit Suggestion Dialog is currently open and untouched, upgrade the suggestion immediately!
+                if (self.showCommitSuggestionSheet || self.showCommitMessagePopover),
+                   let summary = self.latestCommitDiffSummary,
+                   !self.hasUserEditedCommitDraftManually {
+                    self.startAsyncCommitSuggestionGeneration(for: summary, forceOverwriteUserEdits: false)
+                }
+            } catch is CancellationError {
+                guard let self else { return }
+                self.localLLMInstallState = await service.currentInstallState(for: targetPreset)
+            } catch {
+                guard let self else { return }
+                self.localLLMInstallState = .failed(message: error.localizedDescription)
+            }
+        }
+    }
+
+    public func cancelGGUFModelInstall() {
+        modelInstallTask?.cancel()
+        modelInstallTask = nil
+        Task { [weak self] in
+            guard let self else { return }
+            self.localLLMInstallState = await self.commitLLMService.currentInstallState(for: self.selectedGGUFModelPreset)
+        }
+    }
+
+    public func deleteInstalledGGUFModel(_ preset: LocalGGUFModelPreset) {
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.commitLLMService.deleteModelPreset(preset)
+            await self.refreshLocalLLMStatus()
+        }
+    }
+
+    public func revealLocalLLMModelsInFinder() {
+        Task { [weak self] in
+            guard let self else { return }
+            let dir = await self.commitLLMService.storageDirectoryURL()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            NSWorkspace.shared.activateFileViewerSelecting([dir])
         }
     }
 

@@ -218,7 +218,14 @@ public struct PDFPreviewContainer: NSViewRepresentable {
                 context.coordinator.activeHighlightAnnotation = highlight
                 context.coordinator.activeHighlightPage = page
 
-                pdfView.go(to: rect, on: page)
+                // Expand the scroll destination rect with vertical reading context so jumping to a line
+                // brings that point comfortably away from the top/bottom viewport edge without micro-jittering
+                // when moving between adjacent lines already inside the comfortable middle of the page.
+                let contextMargin = min(110, pageBounds.height * 0.18)
+                let paddedScrollRect = rect
+                    .insetBy(dx: 0, dy: -contextMargin)
+                    .intersection(pageBounds)
+                pdfView.go(to: paddedScrollRect.isNull ? rect : paddedScrollRect, on: page)
 
                 DispatchQueue.main.async {
                     self.forwardSyncBox = nil

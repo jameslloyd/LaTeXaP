@@ -135,6 +135,7 @@ const SPELL_ENABLED_STORAGE_KEY = "latexap.desktop.spellEnabled";
 const SPELL_LANG_STORAGE_KEY = "latexap.desktop.spellLanguage";
 const SPELL_LEARNED_STORAGE_KEY = "latexap.desktop.learnedWords";
 const SPELL_IGNORED_STORAGE_KEY = "latexap.desktop.ignoredWords";
+const AUTO_SYNC_CURSOR_STORAGE_KEY = "latexap.desktop.autoSyncPdfToCursor";
 
 export default function App() {
   const [source, setSource] = useState<string>(STARTER_TEMPLATES[1].content);
@@ -236,6 +237,15 @@ export default function App() {
     seq: number;
   } | null>(null);
   const [highlightBox, setHighlightBox] = useState<SyncTeXBox | null>(null);
+  const [autoSyncPdfToCursor, setAutoSyncPdfToCursor] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTO_SYNC_CURSOR_STORAGE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const suppressedAutoSyncLineRef = useRef<number | null>(null);
+  const autoSyncTimerRef = useRef<number | null>(null);
 
   // Editor Find & Replace + UK English Spell Checker state
   const [editorBarMode, setEditorBarMode] = useState<EditorBarMode>(null);
@@ -1097,6 +1107,47 @@ export default function App() {
     [hasSynctex, cursorLine]
   );
 
+  const handleToggleAutoSyncPdfToCursor = useCallback(
+    (next?: boolean) => {
+      setAutoSyncPdfToCursor((prev) => {
+        const resolved = next ?? !prev;
+        try {
+          localStorage.setItem(AUTO_SYNC_CURSOR_STORAGE_KEY, String(resolved));
+        } catch {
+          // ignore storage errors
+        }
+        return resolved;
+      });
+    },
+    []
+  );
+
+  // Automatically jump rendered PDF preview to editor cursor line when Follow Cursor is active
+  useEffect(() => {
+    if (autoSyncTimerRef.current) {
+      window.clearTimeout(autoSyncTimerRef.current);
+      autoSyncTimerRef.current = null;
+    }
+    if (suppressedAutoSyncLineRef.current === cursorLine) {
+      suppressedAutoSyncLineRef.current = null;
+      return;
+    }
+    suppressedAutoSyncLineRef.current = null;
+    if (!autoSyncPdfToCursor || activeEditorTarget !== "tex" || !hasSynctex) {
+      return;
+    }
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      autoSyncTimerRef.current = null;
+      void handleForwardSync(cursorLine);
+    }, 120);
+    return () => {
+      if (autoSyncTimerRef.current) {
+        window.clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = null;
+      }
+    };
+  }, [cursorLine, autoSyncPdfToCursor, activeEditorTarget, hasSynctex, handleForwardSync]);
+
   const handleBackwardSync = useCallback(
     async (page: number, xPt: number, yPt: number) => {
       if (!isTauriRuntime() || !hasSynctex) return;
@@ -1106,11 +1157,16 @@ export default function App() {
         y: yPt,
       });
       if (line != null) {
+        if (autoSyncTimerRef.current) {
+          window.clearTimeout(autoSyncTimerRef.current);
+          autoSyncTimerRef.current = null;
+        }
+        suppressedAutoSyncLineRef.current = line === cursorLine ? null : line;
         jumpToLine(line);
         setStatusMessage(`SyncTeX: Jumped to line ${line}`);
       }
     },
-    [hasSynctex, jumpToLine]
+    [cursorLine, hasSynctex, jumpToLine]
   );
 
   // Global cross-platform keyboard shortcuts
@@ -1150,6 +1206,9 @@ export default function App() {
       } else if (key === "j" && e.shiftKey) {
         e.preventDefault();
         void handleForwardSync();
+      } else if (key === "j" && e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        handleToggleAutoSyncPdfToCursor();
       } else if (key === "f" && !e.shiftKey) {
         e.preventDefault();
         openFindBar(e.altKey);
@@ -1175,6 +1234,7 @@ export default function App() {
     handleSyncRepo,
     handleOpenHistory,
     handleForwardSync,
+    handleToggleAutoSyncPdfToCursor,
     openFindBar,
     openSpellCheckerBar,
     handleToggleSpellEnabled,
@@ -1196,7 +1256,7 @@ export default function App() {
             <div className="brand-pill">
               <span className="brand-mark">TeX</span>
               <span className="brand-name">LaTeXaP</span>
-              <span className="brand-ver">v0.4.1</span>
+              <span className="brand-ver">v0.5.0</span>
             </div>
 
             {(
@@ -1369,6 +1429,15 @@ export default function App() {
                     >
                       <Crosshair size={17} />
                       <span>Sync PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`ribbon-btn ${autoSyncPdfToCursor ? "ribbon-btn-active-green" : ""}`}
+                      onClick={() => handleToggleAutoSyncPdfToCursor()}
+                      title="Follow Cursor: Automatically jump the rendered PDF preview to your editor cursor position (Ctrl+Alt+J)"
+                    >
+                      <Crosshair size={17} />
+                      <span>Follow Cursor</span>
                     </button>
                   </div>
                   <div className="ribbon-group-title">Typeset</div>
@@ -2472,6 +2541,8 @@ export default function App() {
                 fastDraftMode={fastDraftMode}
                 zoom={pdfZoom}
                 highlightBox={highlightBox}
+                autoSyncCursor={autoSyncPdfToCursor}
+                onToggleAutoSyncCursor={() => handleToggleAutoSyncPdfToCursor()}
                 onBackwardSync={handleBackwardSync}
               />
             </section>

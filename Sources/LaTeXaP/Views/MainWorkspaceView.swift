@@ -270,6 +270,12 @@ public struct MainWorkspaceView: View {
         }) {
             ProjectHistorySheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.showCommitSuggestionSheet, onDismiss: {
+            viewModel.dismissCommitSuggestionDialog()
+            isCommitToolbarFocused = true
+        }) {
+            CommitSavePopoverView(viewModel: viewModel, isModalSheet: true)
+        }
         .sheet(isPresented: $viewModel.showBibEntryEditorSheet) {
             BibEntryEditorSheetView(viewModel: viewModel)
         }
@@ -1670,6 +1676,34 @@ public struct MainWorkspaceView: View {
                 }
 
                 Spacer(minLength: 4)
+
+                Button {
+                    viewModel.autoSyncPDFToCursorEnabled.toggle()
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: viewModel.autoSyncPDFToCursorEnabled ? "scope" : "location.viewfinder")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Follow Cursor")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        viewModel.autoSyncPDFToCursorEnabled
+                            ? Color.accentColor.opacity(0.18)
+                            : Color.secondary.opacity(0.09)
+                    )
+                    .foregroundStyle(
+                        viewModel.autoSyncPDFToCursorEnabled
+                            ? Color.accentColor
+                            : .secondary
+                    )
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Automatically jump the rendered PDF preview to your editor cursor position as you move across lines (⌥⌘J)")
+                .accessibilityLabel("Follow Cursor in PDF Preview")
+                .accessibilityAddTraits(viewModel.autoSyncPDFToCursorEnabled ? [.isSelected] : [])
 
                 Text("⌘-Click in PDF to jump to source")
                     .font(.system(size: 10.5))

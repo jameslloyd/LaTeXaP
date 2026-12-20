@@ -12,7 +12,7 @@
 
 <p align="center">
   <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.4.1</strong> (Build 16) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <sub>Latest Release: <strong>v0.5.0</strong> (Build 17) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 <p align="center">
@@ -72,7 +72,7 @@
    - **Line Number & Diagnostic Gutter**: Displays line numbers, active cursor row, and inline red/amber markers for compilation errors and warnings.
    - **Bidirectional SyncTeX (`SyncTeXParser`)**:
      - **Backward Sync (PDF → Editor)**: **⌘-Click** (or double-click) anywhere in the rendered PDF preview to jump directly to the corresponding line in the `.tex` editor.
-     - **Forward Sync (Editor → PDF)**: Click **Sync PDF** (`⇧⌘J`) or click an item in the Outline sidebar to scroll and highlight the corresponding region in the PDF.
+     - **Forward Sync (Editor → PDF) & Follow Cursor (`v0.5.0`)**: Click **Sync PDF** (`⇧⌘J`) for a one-shot jump, or enable **Follow Cursor** (`⌥⌘J` / `Ctrl+Alt+J`) in the PDF header or **Home → Typeset** ribbon so moving the editor cursor automatically jumps and highlights the exact corresponding point on the rendered PDF page.
    - **Interactive PDF Zoom & Auto-Fit (`v0.3.8`)**: Zoom between `25%` and `400%` via the PDF header controls (`⌥⌘+` / `⌥⌘-`) or native trackpad pinch-to-zoom, view the live zoom percentage badge, and click the percentage badge (or press `⌥⌘0`) to snap back to Fit-to-Width—with manual zoom preserved across live Tectonic rebuilds.
 
 3. **Diagnostics, Full TeX Transcript & Context Suggestions Drawer**
@@ -90,7 +90,7 @@
 5. **GitHub Repository Multi-Project Storage (`v0.3.0` – `v0.3.4`)**
    - **Connect & Manage GitHub Repositories (`⇧⌘G`)**: Connect an existing GitHub repository or create a new one directly in LaTeXaP using **GitHub CLI (`gh`)**, a **Personal Access Token** stored securely in **macOS Keychain**, or **SSH (`~/.ssh`)**.
    - **Multi-Project Layout (`projects/<slug>/`)**: Organize multiple independent papers, lab reports, and theses inside one repository—each isolated in `projects/<slug>/` with its own `main.tex`, `references.bib`, `figures/`, and `project.json`, coordinated by `.latexap-workspace.json` and a LaTeX `.gitignore` (with optional **"Include compiled PDFs in commits"** and auto-discovery/import of existing `.tex` files).
-   - **Quick Save & Commit (`⌘S`) & Custom Commit Popover (`⌥⌘S`)**: `⌘S` saves your project files and creates a scoped Git commit using the automatic timestamped message `Update <Project Name> — YYYY-MM-DD HH:mm` (auto-pushing in the background when enabled, or queuing cleanly offline). Press **`⌥⌘S`** (**Save & Commit with Message...**) to inspect changed files, customize the commit message with quick prefixes, and choose whether to push immediately.
+   - **On-Device AI Commit Suggestion Dialog (`⌘S` / `⌥⌘S` on Apple Silicon Macs, `v0.5.0`)**: Saving changes in a connected GitHub project analyzes your modified LaTeX `\section` headings, new BibTeX entries, citations, figures, and math equations and pops up the **Commit Suggestion Dialog** pre-filled with a clear, editable commit message generated locally on Apple Silicon Metal GPU (`llama.cpp` GGUF presets **Qwen 2.5 1.5B**, **Qwen 2.5 0.5B**, or **Qwen 3 0.6B**, zero-download local **Ollama** reuse on `127.0.0.1:11434`, or instant **LaTeX Diff Analyzer**)—making every commit snapshot easy to identify later in **History (`⌥⌘H`)**. Uncheck *"Suggest commit message dialog on Save (⌘S)"* anytime if you prefer silent timestamped `⌘S` saves.
    - **Automatic Background Sync & Direct-Repo Safety (`v0.3.4`)**: Periodically fetches remote refs on launch, every 90 seconds, and on app focus—automatically fast-forwarding when your working tree is clean, or showing a non-intrusive **Remote Updates** banner with one-click **Pull & Sync** when you have unsaved edits or local commits. Unsaved edits are preserved via `--autostash` during manual sync, and clean rebases during save-and-push automatically reload merged remote edits into the editor.
    - **Per-Project Commit History & Version Restore (`⌥⌘H`)**: Browse commits scoped to the active project, preview historical `.tex`/`.bib` snapshots, rendered `main.pdf` snapshots (`v0.3.8.1`), or diffs, and restore any prior version via a safe forward commit that keeps full history intact.
    - **Guided Conflict Recovery**: Pauses compilation on merge conflicts and lets you resolve per-file or keep both versions (`Keep Both Copies`, `Keep My Local Version`, or `Use GitHub Version`).

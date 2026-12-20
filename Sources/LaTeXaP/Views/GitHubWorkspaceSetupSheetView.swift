@@ -66,6 +66,8 @@ public struct GitHubWorkspaceSetupSheetView: View {
                         connectedReposSection
                     }
 
+                    onDeviceCommitLLMSection
+
                     if let repo = viewModel.activeRepo, !viewModel.looseRepoTeXFiles.isEmpty {
                         looseTeXDiscoverySection(repo: repo)
                     }
@@ -97,6 +99,7 @@ public struct GitHubWorkspaceSetupSheetView: View {
             }
             Task {
                 _ = await viewModel.detectAndTestGitHubCLI()
+                await viewModel.refreshLocalLLMStatus()
             }
         }
         .onChange(of: viewModel.repoStatusMessage) { _, message in
@@ -258,6 +261,153 @@ public struct GitHubWorkspaceSetupSheetView: View {
                             }
                         ))
                         .font(.subheadline)
+                    }
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    // MARK: - On-Device Apple Silicon Commit LLM Assistant
+
+    private var onDeviceCommitLLMSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "cpu.fill")
+                        .foregroundStyle(.teal)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("On-Device AI Commit Assistant (Apple Silicon)")
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Generates descriptive Git commit messages locally on Metal GPU so project history stays easy to browse.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        Task { await viewModel.refreshLocalLLMStatus() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Refresh local Metal GGUF and Ollama status")
+                }
+
+                Toggle(
+                    "Popup Commit Suggestion Dialog on Save (⌘S)",
+                    isOn: $viewModel.suggestCommitDialogOnSave
+                )
+                .font(.subheadline)
+
+                Picker("Suggestion Engine", selection: $viewModel.localLLMBackendPreference) {
+                    ForEach(LocalLLMBackendPreference.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .font(.subheadline)
+
+                if viewModel.localLLMBackendPreference != .heuristicOnly {
+                    Divider()
+
+                    // Managed Apple Silicon Metal GGUF models
+                    if viewModel.isAppleSiliconLocalLLMSupported {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Built-In Apple Silicon Metal Models (GGUF)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Show Models Folder") {
+                                    viewModel.revealLocalLLMModelsInFinder()
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                            }
+
+                            HStack(spacing: 8) {
+                                Picker("GGUF Model", selection: $viewModel.selectedGGUFModelPreset) {
+                                    ForEach(LocalGGUFModelPreset.allCases) { preset in
+                                        let installedTag = viewModel.installedGGUFModels.contains(preset) ? " ✓" : ""
+                                        Text("\(preset.displayName) — \(preset.approxSizeLabel)\(installedTag)")
+                                            .tag(preset)
+                                    }
+                                }
+                                .labelsHidden()
+
+                                if viewModel.installedGGUFModels.contains(viewModel.selectedGGUFModelPreset) {
+                                    Label("Installed", systemImage: "checkmark.seal.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.green)
+
+                                    Button(role: .destructive) {
+                                        viewModel.deleteInstalledGGUFModel(viewModel.selectedGGUFModelPreset)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("Delete \(viewModel.selectedGGUFModelPreset.shortName) from disk")
+                                } else if !viewModel.localLLMInstallState.isInstalling {
+                                    Button {
+                                        viewModel.installSelectedGGUFModel()
+                                    } label: {
+                                        Label("Download Model", systemImage: "arrow.down.circle.fill")
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+
+                            if case .installing(let progress, let desc) = viewModel.localLLMInstallState {
+                                HStack {
+                                    Text(desc)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Cancel") {
+                                        viewModel.cancelGGUFModelInstall()
+                                    }
+                                    .controlSize(.mini)
+                                }
+                                ProgressView(value: min(max(progress, 0.0), 1.0))
+                                    .progressViewStyle(.linear)
+                            } else if case .failed(let errMsg) = viewModel.localLLMInstallState {
+                                Text(errMsg)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                    }
+
+                    // Local loopback Ollama status
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Local Ollama Daemon (127.0.0.1:11434)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        if viewModel.detectedOllamaModels.isEmpty {
+                            Text("No running local Ollama models detected (optional — zero-download reuse when Ollama is running).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                                    .font(.caption)
+                                Text("Detected local Ollama model:")
+                                    .font(.caption)
+                                Picker("Ollama Model", selection: $viewModel.selectedOllamaModel) {
+                                    ForEach(viewModel.detectedOllamaModels, id: \.self) { modelName in
+                                        Text(modelName).tag(modelName)
+                                    }
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                            }
+                        }
                     }
                 }
             }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Crosshair } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import type { SyncTeXBox } from "../types";
 
@@ -14,6 +15,8 @@ interface PdfPreviewProps {
   fastDraftMode: boolean;
   zoom: number;
   highlightBox: SyncTeXBox | null;
+  autoSyncCursor?: boolean;
+  onToggleAutoSyncCursor?: () => void;
   onBackwardSync: (page: number, xPt: number, yPt: number) => void;
 }
 
@@ -41,6 +44,8 @@ export function PdfPreview({
   fastDraftMode,
   zoom,
   highlightBox,
+  autoSyncCursor = false,
+  onToggleAutoSyncCursor,
   onBackwardSync,
 }: PdfPreviewProps) {
   const [rasterZoom, setRasterZoom] = useState(zoom);
@@ -336,14 +341,30 @@ export function PdfPreview({
     };
   }, [docToken, pages.length, visiblePages, rasterZoom, highlightBox]);
 
-  // Smooth scroll to forward-synced page
+  // Smoothly scroll to the exact vertical point on the forward-synced page
   useEffect(() => {
     if (!highlightBox) return;
+    const stage = stageRef.current;
     const el = pageWrapRefs.current.get(highlightBox.page);
-    if (el) {
+    if (!el) return;
+    if (!stage) {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
     }
-  }, [highlightBox]);
+
+    const boxTopInStage = el.offsetTop + Math.max(0, highlightBox.y * zoom);
+    const boxBottomInStage =
+      boxTopInStage + Math.max(20, highlightBox.height * zoom);
+    const comfortMargin = Math.min(110, stage.clientHeight * 0.2);
+    const isComfortablyVisible =
+      boxTopInStage >= stage.scrollTop + comfortMargin &&
+      boxBottomInStage <= stage.scrollTop + stage.clientHeight - comfortMargin;
+
+    if (!isComfortablyVisible) {
+      const targetTop = Math.max(0, boxTopInStage - stage.clientHeight * 0.35);
+      stage.scrollTo({ top: targetTop, behavior: "smooth" });
+    }
+  }, [highlightBox, zoom]);
 
   const hasPdf = Boolean(pdfBytes && pdfBytes.byteLength > 0);
 
@@ -358,6 +379,18 @@ export function PdfPreview({
           {fastDraftMode ? " • DRAFT" : ""}
         </span>
         <div className="pane-actions">
+          {onToggleAutoSyncCursor && (
+            <button
+              type="button"
+              className={`pane-chip-btn ${autoSyncCursor ? "is-active" : ""}`}
+              aria-pressed={autoSyncCursor}
+              title="Automatically jump the rendered PDF view to your editor cursor position as you move across lines (Ctrl+Alt+J)"
+              onClick={onToggleAutoSyncCursor}
+            >
+              <Crosshair size={11} aria-hidden="true" />
+              <span>Follow Cursor</span>
+            </button>
+          )}
           <span
             className="hint-chip"
             title="Hold Ctrl (Windows) or Cmd (macOS) and click any line in the PDF to jump to source"

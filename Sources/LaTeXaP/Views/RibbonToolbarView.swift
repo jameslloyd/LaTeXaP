@@ -294,6 +294,16 @@ public struct RibbonToolbarView: View {
             ) {
                 viewModel.triggerForwardSync()
             }
+
+            RibbonActionButton(
+                title: "Follow Cursor",
+                systemImage: "scope",
+                isActive: viewModel.autoSyncPDFToCursorEnabled,
+                activeTint: .teal,
+                help: "Auto-SyncTeX: Automatically jump the PDF preview to follow editor cursor movements (⌥⌘J)"
+            ) {
+                viewModel.autoSyncPDFToCursorEnabled.toggle()
+            }
         }
 
         RibbonGroupDivider()

@@ -96,6 +96,7 @@ Directly above the code editor is the **Document Tab Strip**:
 ### Jumping Between Source & PDF (SyncTeX)
 - **PDF → Editor (Backward Sync)**: Hold **`⌘` and click** (`Ctrl+Click` on Windows) or **double-click** any line, equation, or caption in the PDF preview. The code editor scrolls immediately to that exact `.tex` line.
 - **Editor → PDF (Forward Sync)**: Place the caret on any line in `.tex` and click **Home → Sync PDF** (`⇧⌘J` / `Ctrl+Shift+J`), or click any section/macro in the **Outline** sidebar tab. The PDF scrolls to the target page and highlights the corresponding output region in yellow.
+- **Follow Cursor in PDF (Live Auto-SyncTeX)**: Toggle **Follow Cursor** in the **Live PDF Preview** header bar, under **Home → Follow Cursor**, or via **`⌥⌘J`** (`Ctrl+Alt+J` on Windows). While active, moving the cursor across lines in the `.tex` editor automatically scrolls and highlights the rendered PDF at that point on the page.
 
 ### Zooming the Live PDF Preview
 - Use the **`−  100%  +`** zoom controls anchored at the bottom-right corner of the **Status Bar** (just like Microsoft Word), the buttons under **View → PDF Preview Zoom**, keyboard shortcuts (**`⌥⌘+`** / **`⌥⌘-`**), or two-finger **pinch-to-zoom** on a Mac trackpad (`25%`–`400%`).
@@ -248,10 +249,11 @@ your-github-repo/
 - **Import Existing Loose `.tex` Files**: If your repo already contains standalone `.tex` files outside `projects/`, open **Repo Settings (`⇧⌘G`)** and click **Import as Project** next to any discovered `.tex` file.
 - **Switch Projects**: Use the project dropdown at the top of the left sidebar. If you have unsaved edits, LaTeXaP prompts to **Save & Commit, Then Switch** or **Discard Edits & Switch**.
 
-### Saving, Custom Commits & Including Compiled PDFs
-- **Quick Save & Sync (`⌘S` / `Ctrl+S`)**: Writes your project's files to disk, stages *only* the active project (`projects/<slug>/`), creates a timestamped commit (`Update <Project Name> — YYYY-MM-DD HH:mm`), and pushes to GitHub in the background (when Auto-Push is enabled). If nothing changed since the last commit, no empty commit is created.
-- **Custom Commit Message (`⌥⌘S` / `Ctrl+Alt+S`)**: Click **Review & GitHub → Commit...** to inspect changed files, write a custom message (or click quick prefixes like `Draft:`, `Citations:`, `Figures:`, `Final:`), and choose whether to push immediately.
-- **Include Compiled PDF (`main.pdf`) in Commits**: Toggle **Review & GitHub → Commit PDF** on when you want `projects/<slug>/main.pdf` built (always in full non-draft quality) and committed alongside `main.tex` on every `⌘S`.
+### Saving, AI-Suggested Commit Messages & Including Compiled PDFs
+- **On-Device AI Commit Suggestion Dialog (`⌘S` / `⌥⌘S` on Apple Silicon Macs)**: When saving changes in a connected GitHub project, LaTeXaP analyzes your modified LaTeX `\section` headings, new BibTeX entries, citations, figures, and math equations and pops up the **Commit Suggestion Dialog** pre-filled with a clear, editable commit message (for example, `Revisions: Expand Methodology convergence proof and cite knuth1984`) so every snapshot is easy to recognize months later in **History (`⌥⌘H`)**:
+  - **100% Local & Private on Apple Silicon**: Runs entirely on your Mac using either a one-click downloadable open-source Metal GGUF model (**Qwen 2.5 1.5B**, **Qwen 2.5 0.5B**, or **Qwen 3 0.6B**, stored in `~/Library/Application Support/LaTeXaP/LocalLLM/`), an already-running local **Ollama** model (`127.0.0.1:11434`), or the instant **LaTeX Diff Analyzer**.
+  - Press **`⌘Return`** to commit immediately, click **`✨ Regenerate`** for a fresh phrasing, use quick prefixes (`Draft:`, `Revisions:`, `Citations:`, `Figures:`, `Final:`), or uncheck *"Suggest commit message dialog on Save (⌘S)"* if you prefer silent timestamped `⌘S` saves (manageable anytime in **Repo Settings `⇧⌘G`**).
+- **Include Compiled PDF (`main.pdf`) in Commits**: Toggle **Review & GitHub → Commit PDF** on when you want `projects/<slug>/main.pdf` built (always in full non-draft quality) and committed alongside `main.tex` on every save.
 
 ### Automatic Background Sync, History & Conflict Recovery
 - **Background Remote Sync**: LaTeXaP checks GitHub for remote commits on launch, every 90 seconds, and when the app regains focus. If your local workspace is clean, it fast-forwards automatically; if you have local edits, a blue **Remote Updates** banner offers one-click **Pull & Sync** (preserving your unsaved work via `--autostash`).

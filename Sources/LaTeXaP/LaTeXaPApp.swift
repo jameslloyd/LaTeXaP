@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.4.1"
-    static let build = "16"
+    static let version = "0.5.0"
+    static let build = "17"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -161,6 +161,8 @@ struct LaTeXaPApp: App {
                 .keyboardShortcut("s", modifiers: [.command, .option])
                 .disabled(viewModel.activeRepo == nil || viewModel.activeProject == nil)
 
+                Toggle("Suggest Commit Message on Save", isOn: $viewModel.suggestCommitDialogOnSave)
+
                 Button("Save As...") {
                     viewModel.saveTexFile(saveAs: true)
                 }
@@ -236,6 +238,9 @@ struct LaTeXaPApp: App {
                     viewModel.triggerForwardSync()
                 }
                 .keyboardShortcut("j", modifiers: [.command, .shift])
+
+                Toggle("Follow Cursor in PDF Preview (Auto-SyncTeX)", isOn: $viewModel.autoSyncPDFToCursorEnabled)
+                    .keyboardShortcut("j", modifiers: [.command, .option])
 
                 Button("Toggle Diagnostics Console") {
                     viewModel.showConsoleDrawer.toggle()

@@ -8,6 +8,20 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.5.0] — 2026-12-20
+
+### Added & Improved
+- **Native Apple Silicon (`arm64`) On-Device Open-Source LLM Commit Suggestion Dialog (`⌘S` / `⌥⌘S`)**:
+  - Added `LocalCommitLLMService` and `LaTeXCommitDiffSummarizer` (`Sources/LaTeXaP/Services/`) to analyze staged LaTeX `\section`/`\subsection` headings, new BibTeX entries (`@article{key,...}`), `\cite*` keys, `\includegraphics` figures, tables, and math blocks—excluding binary `main.pdf` and `.latexap-workspace.json` metadata noise—and pop up the **Commit Suggestion Dialog** pre-populated with a descriptive academic Git commit message so commits are easy to identify later in **History (`⌥⌘H`)**.
+  - Supports three 100% local, offline-capable backends on Apple Silicon Macs: one-click downloadable Metal-accelerated `llama.cpp` (`b13539` `macos-arm64`) GGUF models (**Qwen 2.5 1.5B Instruct `Q4_K_M`**, **Qwen 2.5 0.5B Instruct `Q4_K_M`**, and **Qwen 3 0.6B `Q4_K_M`** stored in `~/Library/Application Support/LaTeXaP/LocalLLM/` with streaming `CryptoKit.SHA256` verification and ad-hoc code signing), zero-download loopback **Ollama** (`127.0.0.1:11434`) auto-detection, and an instant deterministic **LaTeX Diff Analyzer** fallback.
+  - Upgraded `CommitSavePopoverView` and `GitHubWorkspaceSetupSheetView` (**Repo Settings `⇧⌘G`**) with semantic change chips (`§ Methodology`, `+1 BibTeX`, `+1 Figure`, `Math`), live AI engine badges, **`✨ Regenerate`**, manual-edit protection during in-flight generation, model download/delete management, and a persisted `"Suggest commit message dialog on Save (⌘S)"` preference.
+- **Follow Cursor in PDF Preview — Live Auto-SyncTeX (`⌥⌘J` / `Ctrl+Alt+J`, macOS & Windows/Tauri)**:
+  - Added a persistent **Follow Cursor** option (`autoSyncPDFToCursorEnabled` on macOS, `autoSyncPdfToCursor` on Tauri desktop) available in the PDF preview header bar, **Home → Typeset** in the Ribbon Bar, and **Typeset & LaTeX3 → Follow Cursor in PDF Preview** (`⌥⌘J` / `Ctrl+Alt+J`).
+  - Moving the editor cursor across `.tex` lines automatically scrolls the rendered PDF preview to that exact point on the page with comfort-zone viewport padding, 120 ms debouncing, `.bib` buffer guards, and backward-SyncTeX (`⌘-Click` / `Ctrl+Click`) bounce suppression.
+- Bumped application version to `0.5.0` (Build `17`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.5.0-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.4.1] — 2026-12-19
 
 ### Added & Improved
