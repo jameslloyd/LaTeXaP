@@ -90,6 +90,22 @@ public enum BibliographyService {
     public static let maxBibFileSizeBytes: Int64 = 10 * 1024 * 1024
     public static let maxNetworkResponseBytes: Int = 2 * 1024 * 1024
 
+    // Precompiled static regular expressions
+    private static let inlineBibEntryCheckRegex = try? NSRegularExpression(pattern: #"@[A-Za-z]+\s*\{"#)
+    private static let bibitemExtractRegex = try? NSRegularExpression(pattern: #"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}"#)
+    private static let fourDigitYearRegex = try? NSRegularExpression(pattern: #"\b(19|20)\d{2}\b"#)
+    private static let citationUsesRegex = try? NSRegularExpression(
+        pattern: #"\\(?:cite|parencite|textcite|autocite|footcite|citep|citet|citealp|citealt|nocite)\*?(?:\[[^\]]*\])*\{([^}]+)\}"#
+    )
+    private static let referenceUsesRegex = try? NSRegularExpression(
+        pattern: #"\\(?:ref|eqref|cref|Cref|autoref|pageref|vref)\*?\{([^}]+)\}"#
+    )
+    private static let labelDeclRegex = try? NSRegularExpression(pattern: #"\\label\{([^}]+)\}"#)
+    private static let referencedBibFilesRegex = try? NSRegularExpression(
+        pattern: #"\\(?:addbibresource|bibliography)(?:\[[^\]]*\])?\{([^}]+)\}"#
+    )
+    private static let trailingCommentRegex = try? NSRegularExpression(pattern: #"(?<!\\)%.*$"#)
+
     // MARK: - Extraction (TeX Source + .bib Content)
 
     /// Extracts citations from both inline `\bibitem{...}` in the TeX source and any `.bib` content.
@@ -97,20 +113,29 @@ public enum BibliographyService {
         var entries: [BibEntry] = []
         var seenKeys = Set<String>()
 
-        // 1. Parse standard BibTeX @article{key, ...} blocks from bibFileContent and source (balanced braces)
-        let combinedBib = bibFileContent + "\n" + source
-        if let parsedBib = try? parseBibContent(combinedBib, strict: false) {
-            for entry in parsedBib {
-                if seenKeys.insert(entry.key).inserted {
-                    entries.append(entry)
-                }
+        // 1a. Parse managed `.bib` content only if it contains `@`
+        if bibFileContent.contains("@"),
+           let parsedFileBib = try? parseBibContent(bibFileContent, strict: false) {
+            for entry in parsedFileBib where seenKeys.insert(entry.key).inserted {
+                entries.append(entry)
             }
         }
 
-        // 2. Parse inline \bibitem{key} entries in the TeX source
-        let lines = source.components(separatedBy: .newlines)
-        if let bibitemRegex = try? NSRegularExpression(pattern: #"\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}"#) {
+        // 1b. Parse inline `@article{...}` in TeX source (e.g. `filecontents`) only if `@type{` exists
+        if source.contains("@"),
+           let checkRegex = inlineBibEntryCheckRegex,
+           checkRegex.firstMatch(in: source, range: NSRange(location: 0, length: (source as NSString).length)) != nil,
+           let parsedInlineBib = try? parseBibContent(source, strict: false) {
+            for entry in parsedInlineBib where seenKeys.insert(entry.key).inserted {
+                entries.append(entry)
+            }
+        }
+
+        // 2. Parse inline `\bibitem{key}` entries in the TeX source only if `\bibitem` is present
+        if source.contains("\\bibitem"), let bibitemRegex = bibitemExtractRegex {
+            let lines = source.components(separatedBy: .newlines)
             for (idx, line) in lines.enumerated() {
+                guard line.contains("\\bibitem") else { continue }
                 if line.trimmingCharacters(in: .whitespaces).hasPrefix("%") { continue }
                 let ns = line as NSString
                 if let match = bibitemRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
@@ -123,7 +148,13 @@ public enum BibliographyService {
                         .replacingOccurrences(of: "''", with: "\"")
                         .replacingOccurrences(of: "~", with: " ")
                         .replacingOccurrences(of: "}", with: "")
-                    let yearMatch = cleanSummary.range(of: #"\b(19|20)\d{2}\b"#, options: .regularExpression).map { String(cleanSummary[$0]) } ?? ""
+                    let nsSummary = cleanSummary as NSString
+                    let yearMatch: String
+                    if let ym = fourDigitYearRegex?.firstMatch(in: cleanSummary, range: NSRange(location: 0, length: nsSummary.length)) {
+                        yearMatch = nsSummary.substring(with: ym.range)
+                    } else {
+                        yearMatch = ""
+                    }
                     if seenKeys.insert(key).inserted {
                         entries.append(
                             BibEntry(
@@ -145,15 +176,12 @@ public enum BibliographyService {
 
     /// Extracts all `\cite`, `\parencite`, `\textcite`, `\autocite`, `\footcite`, `\citep`, `\citet` citation uses.
     public static func extractCitations(from source: String) -> [DocumentCitationUse] {
+        guard source.contains("cite"), let regex = citationUsesRegex else { return [] }
         var uses: [DocumentCitationUse] = []
         let lines = source.components(separatedBy: .newlines)
-        guard let regex = try? NSRegularExpression(
-            pattern: #"\\(?:cite|parencite|textcite|autocite|footcite|citep|citet|citealp|citealt|nocite)\*?(?:\[[^\]]*\])*\{([^}]+)\}"#
-        ) else {
-            return uses
-        }
 
         for (idx, rawLine) in lines.enumerated() {
+            guard rawLine.contains("cite") else { continue }
             let line = stripTrailingComment(rawLine)
             let ns = line as NSString
             let matches = regex.matches(in: line, range: NSRange(location: 0, length: ns.length))
@@ -172,15 +200,12 @@ public enum BibliographyService {
 
     /// Extracts all `\ref`, `\eqref`, `\cref`, `\Cref`, `\autoref`, `\pageref` cross-reference uses.
     public static func extractReferences(from source: String) -> [DocumentReferenceUse] {
+        guard source.contains("ref"), let regex = referenceUsesRegex else { return [] }
         var uses: [DocumentReferenceUse] = []
         let lines = source.components(separatedBy: .newlines)
-        guard let regex = try? NSRegularExpression(
-            pattern: #"\\(?:ref|eqref|cref|Cref|autoref|pageref|vref)\*?\{([^}]+)\}"#
-        ) else {
-            return uses
-        }
 
         for (idx, rawLine) in lines.enumerated() {
+            guard rawLine.contains("ref") else { continue }
             let line = stripTrailingComment(rawLine)
             let ns = line as NSString
             let matches = regex.matches(in: line, range: NSRange(location: 0, length: ns.length))
@@ -199,12 +224,13 @@ public enum BibliographyService {
 
     /// Extracts all `\label{...}` declarations across the document with their line number and context.
     public static func extractLabels(from source: String) -> [DocumentLabelItem] {
+        guard source.contains("\\label{"), let regex = labelDeclRegex else { return [] }
         var results: [DocumentLabelItem] = []
         var seen = Set<String>()
         let lines = source.components(separatedBy: .newlines)
-        guard let regex = try? NSRegularExpression(pattern: #"\\label\{([^}]+)\}"#) else { return [] }
 
         for (idx, rawLine) in lines.enumerated() {
+            guard rawLine.contains("\\label{") else { continue }
             let line = stripTrailingComment(rawLine)
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
@@ -229,14 +255,11 @@ public enum BibliographyService {
 
     /// Extracts referenced `.bib` filenames from `\addbibresource{...}` or `\bibliography{...}`.
     public static func extractReferencedBibFiles(from source: String) -> [String] {
+        guard source.contains("bib"), let regex = referencedBibFilesRegex else { return [] }
         var files: [String] = []
         let lines = source.components(separatedBy: .newlines)
-        guard let regex = try? NSRegularExpression(
-            pattern: #"\\(?:addbibresource|bibliography)(?:\[[^\]]*\])?\{([^}]+)\}"#
-        ) else {
-            return files
-        }
         for rawLine in lines {
+            guard rawLine.contains("bib") else { continue }
             let line = stripTrailingComment(rawLine)
             let ns = line as NSString
             for m in regex.matches(in: line, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
@@ -290,6 +313,7 @@ public enum BibliographyService {
 
     /// Balanced-brace BibTeX parser that preserves nested `{...}` and reports exact line numbers on syntax errors.
     public static func parseBibContent(_ content: String, strict: Bool = true) throws -> [BibEntry] {
+        guard content.contains("@") else { return [] }
         var entries: [BibEntry] = []
         let chars = Array(content)
         let n = chars.count
@@ -1019,8 +1043,12 @@ public enum BibliographyService {
     // MARK: - Private Helpers
 
     private static func stripTrailingComment(_ rawLine: String) -> String {
-        if let commentRange = rawLine.range(of: #"(?<!\\)%.*$"#, options: .regularExpression) {
-            return String(rawLine[..<commentRange.lowerBound])
+        guard rawLine.contains("%"), let regex = trailingCommentRegex else {
+            return rawLine
+        }
+        let ns = rawLine as NSString
+        if let match = regex.firstMatch(in: rawLine, range: NSRange(location: 0, length: ns.length)) {
+            return ns.substring(to: match.range.location)
         }
         return rawLine
     }

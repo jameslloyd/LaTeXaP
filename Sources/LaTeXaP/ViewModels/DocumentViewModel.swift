@@ -175,6 +175,11 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var selectedBibliographyStyle: BibliographyStylePreset = .apa
     @Published public var showCitationPickerPopover: Bool = false
     @Published public var activeEditorTarget: EditorBufferTarget = .tex {
+        willSet {
+            if newValue != activeEditorTarget {
+                flushPendingEditorBuffer()
+            }
+        }
         didSet {
             if activeEditorTarget != oldValue {
                 if activeEditorTarget != .tex {
@@ -369,6 +374,15 @@ public final class DocumentViewModel: ObservableObject {
     private var modelInstallTask: Task<Void, Never>?
     private var latestCommitDiffSummary: LaTeXCommitDiffSummary?
     private var isProgrammaticCommitDraftUpdate: Bool = false
+    private var editorTextFlushHandler: (() -> Void)?
+
+    public func registerEditorTextFlushHandler(_ handler: @escaping () -> Void) {
+        self.editorTextFlushHandler = handler
+    }
+
+    public func flushPendingEditorBuffer() {
+        editorTextFlushHandler?()
+    }
     private var suppressedAutoForwardSyncLine: Int?
     private var latestSyncTeXURL: URL?
     private var lastCompilerDiagnostics: [LaTeXDiagnostic] = []
@@ -734,7 +748,8 @@ public final class DocumentViewModel: ObservableObject {
                         documentDirectory: docDirSnapshot,
                         tempFiguresDirectory: tempFigsSnapshot,
                         stats: acadStats,
-                        rubricTargets: rubricSnapshot
+                        rubricTargets: rubricSnapshot,
+                        precomputedLabels: labels
                     )
                     let spelling: [SpellingIssue] = spellEnabledSnapshot
                         ? LaTeXSpellCheckService.scan(
@@ -807,7 +822,8 @@ public final class DocumentViewModel: ObservableObject {
             documentDirectory: currentFileURL?.deletingLastPathComponent(),
             tempFiguresDirectory: tempFiguresDirectory,
             stats: academicStats,
-            rubricTargets: rubricTargets
+            rubricTargets: rubricTargets,
+            precomputedLabels: documentLabels
         )
         refreshSpellingIssues()
     }
@@ -869,12 +885,14 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func compileNow(forceFull: Bool = false, ignoreDraftMode: Bool = false) async {
+        flushPendingEditorBuffer()
         debounceTask?.cancel()
         compilationState = .compiling(status: "Running Tectonic (LaTeX3 + SyncTeX)...")
 
         let codeSnapshot = sourceText
         let bibSnapshot = managedBibContent
         let draftSnapshot = ignoreDraftMode ? false : fastDraftModeEnabled
+        let shouldPreparseSyncTeX = autoSyncPDFToCursorEnabled
         let docDir = currentFileURL?.deletingLastPathComponent()
         var additionalTextFiles: [String: String] = [:]
         let trimmedBib = bibSnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -895,55 +913,78 @@ public final class DocumentViewModel: ObservableObject {
             assetSearchDirectories: assetDirs,
             forceFull: forceFull,
             draftMode: draftSnapshot,
-            parseSyncTeXImmediately: false
+            parseSyncTeXImmediately: shouldPreparseSyncTeX
         )
 
         lastCompilerDiagnostics = result.diagnostics
-        diagnostics = lastCompilerDiagnostics + staticLintWarnings
-        demystifiedDiagnostics = ContextSuggestionsEngine.demystify(diagnostics: diagnostics, source: sourceText)
+        let combinedDiagnostics = lastCompilerDiagnostics + staticLintWarnings
+        diagnostics = combinedDiagnostics
         consoleLog = result.logOutput
 
+        let currentSourceSnapshot = sourceText
+        let bibEntriesSnapshot = bibEntries
+        let labelsSnapshot = documentLabels
+        let tempFigsSnapshot = tempFiguresDirectory
+        let rubricSnapshot = rubricTargets
+
         if result.success, let url = result.pdfURL {
-            // Instantiate PDFDocument once from pre-read Data instead of twice from disk
-            let resolvedPDFBytes = result.pdfData ?? (try? Data(contentsOf: url))
-            let loadedDoc = resolvedPDFBytes.flatMap { PDFDocument(data: $0) } ?? PDFDocument(url: url)
+            // Decode PDFDocument and compute post-build academic/preflight reports off @MainActor
+            // so background auto-compilation never causes a typing hitch in the editor.
+            let postBuild = await Task.detached(priority: .userInitiated) { () -> (Data?, PDFDocument?, Int, [DemystifiedDiagnostic], AcademicDocumentStats, AcademicPreflightReport) in
+                let resolvedBytes = result.pdfData ?? (try? Data(contentsOf: url))
+                let loadedDoc = resolvedBytes.flatMap { PDFDocument(data: $0) } ?? PDFDocument(url: url)
+                let pages = loadedDoc?.pageCount ?? 1
+                let demystified = ContextSuggestionsEngine.demystify(diagnostics: combinedDiagnostics, source: currentSourceSnapshot)
+                let acadStats = Expl3Linter.computeAcademicStatistics(
+                    source: currentSourceSnapshot,
+                    bibEntries: bibEntriesSnapshot,
+                    pageCount: pages
+                )
+                let preflight = AcademicPreflightService.analyze(
+                    source: currentSourceSnapshot,
+                    bibEntries: bibEntriesSnapshot,
+                    diagnostics: combinedDiagnostics,
+                    documentDirectory: docDir,
+                    tempFiguresDirectory: tempFigsSnapshot,
+                    stats: acadStats,
+                    rubricTargets: rubricSnapshot,
+                    precomputedLabels: labelsSnapshot
+                )
+                return (resolvedBytes, loadedDoc, pages, demystified, acadStats, preflight)
+            }.value
+
             pdfURL = url
-            pdfDocument = loadedDoc
+            pdfDocument = postBuild.1
             pdfRevision += 1
             lastCompiledSourceText = codeSnapshot
             lastCompiledBibContent = bibSnapshot
             lastCompiledDraftMode = draftSnapshot
-            latestCompiledPDFData = resolvedPDFBytes
+            latestCompiledPDFData = postBuild.0
             syncCompiledPDFToActiveProjectIfNeeded()
             latestSyncTeXURL = result.synctexURL
             synctexData = result.synctexData
-            let pageCount = loadedDoc?.pageCount ?? 1
-            lastRenderedPageCount = pageCount
-            academicStats = Expl3Linter.computeAcademicStatistics(
-                source: sourceText,
-                bibEntries: bibEntries,
-                pageCount: pageCount
-            )
-            preflightReport = AcademicPreflightService.analyze(
-                source: sourceText,
-                bibEntries: bibEntries,
-                diagnostics: diagnostics,
-                documentDirectory: docDir,
-                tempFiguresDirectory: tempFiguresDirectory,
-                stats: academicStats,
-                rubricTargets: rubricTargets
-            )
-            compilationState = .success(durationMs: result.durationMs, pageCount: pageCount)
+            lastRenderedPageCount = postBuild.2
+            demystifiedDiagnostics = postBuild.3
+            academicStats = postBuild.4
+            preflightReport = postBuild.5
+            compilationState = .success(durationMs: result.durationMs, pageCount: postBuild.2)
         } else {
-            preflightReport = AcademicPreflightService.analyze(
-                source: sourceText,
-                bibEntries: bibEntries,
-                diagnostics: diagnostics,
-                documentDirectory: docDir,
-                tempFiguresDirectory: tempFiguresDirectory,
-                stats: academicStats,
-                rubricTargets: rubricTargets
-            )
+            let postFail = await Task.detached(priority: .userInitiated) {
+                let demystified = ContextSuggestionsEngine.demystify(diagnostics: combinedDiagnostics, source: currentSourceSnapshot)
+                let preflight = AcademicPreflightService.analyze(
+                    source: currentSourceSnapshot,
+                    bibEntries: bibEntriesSnapshot,
+                    diagnostics: combinedDiagnostics,
+                    documentDirectory: docDir,
+                    tempFiguresDirectory: tempFigsSnapshot,
+                    stats: Expl3Linter.computeAcademicStatistics(source: currentSourceSnapshot, bibEntries: bibEntriesSnapshot, pageCount: 0),
+                    rubricTargets: rubricSnapshot,
+                    precomputedLabels: labelsSnapshot
+                )
+                return (demystified, preflight)
+            }.value
+            demystifiedDiagnostics = postFail.0
+            preflightReport = postFail.1
             let errCount = max(1, result.diagnostics.filter { $0.severity == .error }.count)
             compilationState = .failed(errorCount: errCount)
             showConsoleDrawer = true
@@ -1239,6 +1280,7 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func saveTexFile(saveAs: Bool = false) {
+        flushPendingEditorBuffer()
         if !saveAs, let existingURL = currentFileURL {
             persistDocumentAndAssets(to: existingURL)
             return
@@ -1944,6 +1986,7 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func openFindBar(withReplace: Bool = false, seedFromSelection: Bool = true) {
+        flushPendingEditorBuffer()
         if seedFromSelection {
             let candidate = currentEditorSelectionText.trimmingCharacters(in: .newlines)
             if !candidate.isEmpty, !candidate.contains("\n"), candidate.count <= 160 {
@@ -1956,6 +1999,7 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func openSpellCheckerBar() {
+        flushPendingEditorBuffer()
         activeEditorTarget = .tex
         editorBarMode = .spellCheck
         if let idx = activeSpellingIssueIndex, idx >= 0, idx < spellingIssues.count {
@@ -1969,6 +2013,7 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func useSelectionForFind() {
+        flushPendingEditorBuffer()
         let candidate = currentEditorSelectionText.trimmingCharacters(in: .newlines)
         guard !candidate.isEmpty else {
             openFindBar(withReplace: editorBarMode == .findAndReplace, seedFromSelection: false)
@@ -2289,6 +2334,7 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func exportSubmissionBundle(stripComments: Bool = false, anonymize: Bool = false) {
+        flushPendingEditorBuffer()
         let panel = NSSavePanel()
         panel.title = "Export Clean Submission Bundle (.zip)"
         let baseName = currentFileURL?.deletingPathExtension().lastPathComponent ?? "paper"
@@ -2486,6 +2532,7 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func saveDocument() {
+        flushPendingEditorBuffer()
         if activeRepo != nil && activeProject != nil {
             if suggestCommitDialogOnSave {
                 Task { [weak self] in
@@ -2879,6 +2926,7 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func saveAndCommitCurrentProject(customMessage: String? = nil, pushImmediately: Bool? = nil) async {
+        flushPendingEditorBuffer()
         guard var repo = activeRepo, let project = activeProject else {
             saveTexFile(saveAs: false)
             return
@@ -3005,6 +3053,7 @@ public final class DocumentViewModel: ObservableObject {
         asModalSheet: Bool = true,
         skipIfNoChanges: Bool = false
     ) async {
+        flushPendingEditorBuffer()
         guard let repo = activeRepo, let project = activeProject else { return }
         commitSuggestionTask?.cancel()
         do {

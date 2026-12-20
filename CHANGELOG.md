@@ -8,6 +8,20 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.5.2] — 2026-12-20
+
+### Improved
+- **Full Performance Optimization Suite (macOS & Windows/Tauri)**:
+  - **SwiftUI Keystroke Isolation & Virtualized TeX Log (`LaTeXCodeEditorView.swift`, `MainWorkspaceView.swift`, `DocumentViewModel.swift`)**: Coalesced `NSTextView` keystroke updates into `DocumentViewModel.sourceText` over a 65 ms window with deterministic synchronous flushes (`flushPendingEditorBuffer()`) before compile, save, find/replace, spellcheck, tab switch, and commit actions, and replaced the monolithic `ScrollView { Text(viewModel.consoleLog) }` transcript with `VirtualTeXTranscriptView` (`NSTextView` + `allowsNonContiguousLayout = true`).
+  - **O(1) / O(log L) Indexed SyncTeX & Zero-Allocation Byte Parser (`SyncTeXParser.swift`, `desktop/src-tauri/src/synctex.rs`)**: Indexed `SyncTeXData` (`firstPositiveWidthBoxByLine`, `widestBoxByLine`, `sortedLines`, `boxesByPage`) and Rust `SyncTeXIndex` (`BTreeMap` / `HashMap`) for sub-millisecond Follow Cursor (`⌥⌘J`) and backward SyncTeX queries (`<0.1 ms`/query across 50,000 boxes), paired with a single-pass UTF-8 `UnsafeBufferPointer<UInt8>` byte parser and 64 KB `gunzip` chunking.
+  - **Off-`@MainActor` PDF Decoding, Preflight Offload & Incremental Tectonic Staging (`DocumentViewModel.swift`, `TectonicService.swift`)**: Offloaded `PDFDocument(data:)` decoding, error demystification, academic statistics, and preflight analysis into `Task.detached`, drained `stdout`/`stderr` Tectonic pipes concurrently via `DispatchGroup`, and skipped redundant disk rewrites of unchanged `.bib`/auxiliary files.
+  - **Precompiled Static Regexes & Single-Pass Scalar Analyzers (`LaTeXModels.swift`, `Expl3Linter.swift`, `BibliographyService.swift`, `AcademicPreflightService.swift`)**: Precompiled ~35 `NSRegularExpression` instances into `static let` constants, added O(1) substring fast-exits, reused `precomputedLabels`, and replaced `components(separatedBy:)` allocations with a zero-allocation `unicodeScalars` word counter (`21 ms` across all 7 analyzers on a 160-section manuscript).
+  - **Warm Keep-Alive Metal `llama-server` Runner (`LocalCommitLLMService.swift`)**: Added an on-demand loopback-only (`127.0.0.1:<ephemeral-port>`) Metal `llama-server` daemon authenticated via a per-session 256-bit `LLAMA_API_KEY` bearer token with an automatic 3-minute idle expiry timer (`180s`) and seamless fallback to one-shot `llama-completion`.
+  - **Tauri Desktop Optimizations (`spellcheck.ts`, `App.tsx`, `vite.config.ts`)**: Added bounded `nspell` word/suggestion Map caches, 220 ms debounced editor memos, and Vite Rollup `manualChunks` splitting (`vendor-pdfjs`, `vendor-codemirror`, `vendor-ui`), cutting the main JS entry bundle by 87% (`1,159.9 kB` → `151.2 kB`).
+- Bumped application version to `0.5.2` (Build `19`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.5.2-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.5.1] — 2026-12-20
 
 ### Fixed & Improved

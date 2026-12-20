@@ -598,17 +598,34 @@ export default function App() {
   const highlightTimerRef = useRef<number | null>(null);
   const lastBgFetchRef = useRef<number>(0);
 
-  const outline = useMemo(() => parseDocumentOutline(source), [source]);
-  const bibEntries = useMemo(() => parseBibEntries(bibContent), [bibContent]);
-  const stats = useMemo(() => computeDocumentStats(source), [source]);
+  const [debouncedSource, setDebouncedSource] = useState<string>(source);
+  const [debouncedBibContent, setDebouncedBibContent] = useState<string>(bibContent);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSource(source);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [source]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedBibContent(bibContent);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [bibContent]);
+
+  const outline = useMemo(() => parseDocumentOutline(debouncedSource), [debouncedSource]);
+  const bibEntries = useMemo(() => parseBibEntries(debouncedBibContent), [debouncedBibContent]);
+  const stats = useMemo(() => computeDocumentStats(debouncedSource), [debouncedSource]);
   const suggestions = useMemo(
-    () => getContextSuggestions(source, cursorLine),
-    [source, cursorLine]
+    () => getContextSuggestions(debouncedSource, cursorLine),
+    [debouncedSource, cursorLine]
   );
 
   const isEmphAliased = useMemo(
-    () => /\\let\s*\\emph\s*\\textit/.test(source),
-    [source]
+    () => /\\let\s*\\emph\s*\\textit/.test(debouncedSource),
+    [debouncedSource]
   );
   const errorCount = useMemo(
     () => diagnostics.filter((d) => d.severity === "error").length,
@@ -1256,7 +1273,7 @@ export default function App() {
             <div className="brand-pill">
               <span className="brand-mark">TeX</span>
               <span className="brand-name">LaTeXaP</span>
-              <span className="brand-ver">v0.5.1</span>
+              <span className="brand-ver">v0.5.2</span>
             </div>
 
             {(

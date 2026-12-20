@@ -38,15 +38,23 @@ public struct DocumentOutlineItem: Identifiable, Equatable, Sendable {
 }
 
 public enum OutlineParser {
+    private static let sectionRegex = try? NSRegularExpression(
+        pattern: #"\\(part|chapter|section|subsection|subsubsection)\*?\{([^}]+)\}"#
+    )
+    private static let cmdRegex = try? NSRegularExpression(
+        pattern: #"\\(NewDocumentCommand|ProvideDocumentCommand|DeclareDocumentCommand|NewExpandableDocumentCommand|cs_new(?:_protected)?:\w+)\s*\{?(\\[a-zA-Z0-9_:@]+)\}?"#
+    )
+    private static let envRegex = try? NSRegularExpression(
+        pattern: #"\\(NewDocumentEnvironment|DeclareDocumentEnvironment)\s*\{([^}]+)\}"#
+    )
+
     public static func parse(source: String) -> [DocumentOutlineItem] {
+        guard source.contains("\\") else { return [] }
         var items: [DocumentOutlineItem] = []
         let lines = source.components(separatedBy: .newlines)
 
-        let sectionRegex = try? NSRegularExpression(pattern: #"\\(part|chapter|section|subsection|subsubsection)\*?\{([^}]+)\}"#)
-        let cmdRegex = try? NSRegularExpression(pattern: #"\\(NewDocumentCommand|ProvideDocumentCommand|DeclareDocumentCommand|NewExpandableDocumentCommand|cs_new(?:_protected)?:\w+)\s*\{?(\\[a-zA-Z0-9_:@]+)\}?"#)
-        let envRegex = try? NSRegularExpression(pattern: #"\\(NewDocumentEnvironment|DeclareDocumentEnvironment)\s*\{([^}]+)\}"#)
-
         for (index, lineText) in lines.enumerated() {
+            guard lineText.contains("\\") else { continue }
             let lineNum = index + 1
             let trimmed = lineText.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("%") { continue }

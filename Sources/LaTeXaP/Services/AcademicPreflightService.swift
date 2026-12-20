@@ -1,6 +1,23 @@
 import Foundation
 
 public enum AcademicPreflightService {
+    private static let graphicxPkgRegex = try? NSRegularExpression(
+        pattern: #"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bgraphicx\b[^}]*\}"#
+    )
+    private static let beamerClassRegex = try? NSRegularExpression(
+        pattern: #"\\documentclass(?:\[[^\]]*\])?\{beamer\}"#
+    )
+    private static let biblatexCmdRegex = try? NSRegularExpression(
+        pattern: #"\\(?:parencite|textcite|autocite|footcite|printbibliography)\b"#
+    )
+    private static let biblatexPkgRegex = try? NSRegularExpression(
+        pattern: #"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bbiblatex\b[^}]*\}"#
+    )
+    private static let includeGraphicsPathRegex = try? NSRegularExpression(
+        pattern: #"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}"#
+    )
+    private static let trailingCommentRegex = try? NSRegularExpression(pattern: #"(?<!\\)%.*$"#)
+
     public static func analyze(
         source: String,
         bibEntries: [BibEntry],
@@ -8,7 +25,8 @@ public enum AcademicPreflightService {
         documentDirectory: URL? = nil,
         tempFiguresDirectory: URL? = nil,
         stats: AcademicDocumentStats = AcademicDocumentStats(),
-        rubricTargets: RubricTargetConfig = RubricTargetConfig()
+        rubricTargets: RubricTargetConfig = RubricTargetConfig(),
+        precomputedLabels: [DocumentLabelItem]? = nil
     ) -> AcademicPreflightReport {
         var items: [AcademicPreflightItem] = []
 
@@ -69,7 +87,8 @@ public enum AcademicPreflightService {
 
         // 4. Unresolved cross-references (\ref, \eqref, \cref, etc.)
         let refUses = BibliographyService.extractReferences(from: source)
-        let knownLabels = Set(BibliographyService.extractLabels(from: source).map(\.label))
+        let resolvedLabels = precomputedLabels ?? BibliographyService.extractLabels(from: source)
+        let knownLabels = Set(resolvedLabels.map(\.label))
         var unresolvedReferences: [String] = []
         var seenUnresolvedRefs = Set<String>()
 
@@ -95,14 +114,10 @@ public enum AcademicPreflightService {
         var seenMissingPaths = Set<String>()
 
         if !figureRefs.isEmpty {
-            let hasGraphicx = source.range(
-                of: #"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bgraphicx\b[^}]*\}"#,
-                options: .regularExpression
-            ) != nil
-            let isBeamer = source.range(
-                of: #"\\documentclass(?:\[[^\]]*\])?\{beamer\}"#,
-                options: .regularExpression
-            ) != nil
+            let nsSource = source as NSString
+            let fullRange = NSRange(location: 0, length: nsSource.length)
+            let hasGraphicx = graphicxPkgRegex?.firstMatch(in: source, range: fullRange) != nil
+            let isBeamer = beamerClassRegex?.firstMatch(in: source, range: fullRange) != nil
             if !hasGraphicx && !isBeamer {
                 items.append(
                     AcademicPreflightItem(
@@ -153,15 +168,13 @@ public enum AcademicPreflightService {
         }
 
         // 6. BibLaTeX command compatibility check
-        let usesBibLaTeXCommands = source.range(
-            of: #"\\(?:parencite|textcite|autocite|footcite|printbibliography)\b"#,
-            options: .regularExpression
-        ) != nil
+        let nsSourceFull = source as NSString
+        let fullDocRange = NSRange(location: 0, length: nsSourceFull.length)
+        let usesBibLaTeXCommands = source.contains("cite") || source.contains("\\printbibliography")
+            ? (biblatexCmdRegex?.firstMatch(in: source, range: fullDocRange) != nil)
+            : false
         if usesBibLaTeXCommands {
-            let hasBibLaTeX = source.range(
-                of: #"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bbiblatex\b[^}]*\}"#,
-                options: .regularExpression
-            ) != nil
+            let hasBibLaTeX = biblatexPkgRegex?.firstMatch(in: source, range: fullDocRange) != nil
             if !hasBibLaTeX {
                 items.append(
                     AcademicPreflightItem(
@@ -245,15 +258,18 @@ public enum AcademicPreflightService {
     }
 
     public static func extractFigurePaths(from source: String) -> [(path: String, line: Int)] {
+        guard source.contains("\\includegraphics"), let regex = includeGraphicsPathRegex else {
+            return []
+        }
         var results: [(path: String, line: Int)] = []
         let lines = source.components(separatedBy: .newlines)
-        guard let regex = try? NSRegularExpression(pattern: #"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}"#) else {
-            return results
-        }
         for (idx, rawLine) in lines.enumerated() {
+            guard rawLine.contains("\\includegraphics") else { continue }
             let line: String
-            if let commentRange = rawLine.range(of: #"(?<!\\)%.*$"#, options: .regularExpression) {
-                line = String(rawLine[..<commentRange.lowerBound])
+            if rawLine.contains("%"),
+               let commentRegex = trailingCommentRegex,
+               let cm = commentRegex.firstMatch(in: rawLine, range: NSRange(location: 0, length: (rawLine as NSString).length)) {
+                line = (rawLine as NSString).substring(to: cm.range.location)
             } else {
                 line = rawLine
             }

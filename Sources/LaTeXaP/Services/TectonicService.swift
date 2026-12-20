@@ -123,10 +123,6 @@ public actor TectonicService {
         let buildDir = workspaceDir
         try? FileManager.default.createDirectory(at: buildDir, withIntermediateDirectories: true)
 
-        stageFontFiles(from: fontDirectories, into: buildDir)
-        stageAdditionalTextFiles(additionalTextFiles, into: buildDir)
-        stageFigureAssets(from: assetSearchDirectories, documentDirectory: documentDirectory, into: buildDir)
-
         let effectiveSource = draftMode ? Self.applyDraftClassOption(to: source) : source
         let preambleSig = Self.computePreambleSignature(source: effectiveSource, draftMode: draftMode)
         let additionalSig = Self.computeAdditionalFilesSignature(additionalTextFiles)
@@ -137,6 +133,10 @@ public actor TectonicService {
         let additionalChanged = (lastAdditionalFilesSignature != additionalSig)
         let structureChanged = (lastStructureSignature != structureSig)
         let docDirChanged = (lastDocumentDirectoryPath != docDirPath)
+
+        stageFontFiles(from: fontDirectories, into: buildDir)
+        stageAdditionalTextFiles(additionalTextFiles, into: buildDir, forceWrite: additionalChanged || !lastCompileSucceeded)
+        stageFigureAssets(from: assetSearchDirectories, documentDirectory: documentDirectory, into: buildDir)
 
         let texFileURL = buildDir.appendingPathComponent("document.tex")
         let pdfFileURL = buildDir.appendingPathComponent("document.pdf")
@@ -318,27 +318,60 @@ public actor TectonicService {
 
         self.currentProcess = process
 
-        let exitCode: Int32 = await withCheckedContinuation { continuation in
+        final class PipeDrainState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var outData = Data()
+            private var errData = Data()
+            func storeOut(_ d: Data) { lock.lock(); outData = d; lock.unlock() }
+            func storeErr(_ d: Data) { lock.lock(); errData = d; lock.unlock() }
+            func strings() -> (String, String) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (
+                    String(data: outData, encoding: .utf8) ?? "",
+                    String(data: errData, encoding: .utf8) ?? ""
+                )
+            }
+        }
+        let drainState = PipeDrainState()
+        let drainGroup = DispatchGroup()
+        drainGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            drainState.storeOut(data)
+            drainGroup.leave()
+        }
+        drainGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            drainState.storeErr(data)
+            drainGroup.leave()
+        }
+
+        let (exitCode, stdOutStr, stdErrStr): (Int32, String, String) = await withCheckedContinuation { continuation in
             process.terminationHandler = { proc in
-                continuation.resume(returning: proc.terminationStatus)
+                let status = proc.terminationStatus
+                drainGroup.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                    let (outS, errS) = drainState.strings()
+                    continuation.resume(returning: (status, outS, errS))
+                }
             }
             do {
                 try process.run()
             } catch {
-                continuation.resume(returning: -1)
+                continuation.resume(returning: (-1, "", ""))
             }
         }
 
         self.currentProcess = nil
-
-        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        let stdOutStr = String(data: outData, encoding: .utf8) ?? ""
-        let stdErrStr = String(data: errData, encoding: .utf8) ?? ""
         return (exitCode, stdOutStr, stdErrStr)
     }
 
-    private func stageAdditionalTextFiles(_ additionalTextFiles: [String: String], into buildDir: URL) {
+    private func stageAdditionalTextFiles(
+        _ additionalTextFiles: [String: String],
+        into buildDir: URL,
+        forceWrite: Bool = true
+    ) {
         let fm = FileManager.default
         let allowedExtensions: Set<String> = ["bib", "sty", "cls", "tex", "bst", "cfg"]
         let reservedNames: Set<String> = ["document.tex", "document.pdf", "document.log", "document.synctex.gz"]
@@ -357,6 +390,9 @@ public actor TectonicService {
                 continue
             }
             let destURL = buildDir.appendingPathComponent(validLeaf).standardizedFileURL
+            if !forceWrite && fm.fileExists(atPath: destURL.path) {
+                continue
+            }
             try? content.write(to: destURL, atomically: true, encoding: .utf8)
         }
     }

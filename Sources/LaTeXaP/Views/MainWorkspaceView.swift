@@ -1649,6 +1649,9 @@ public struct MainWorkspaceView: View {
                 },
                 onUseSelectionForFind: {
                     viewModel.useSelectionForFind()
+                },
+                registerTextFlushHandler: { flushHandler in
+                    viewModel.registerEditorTextFlushHandler(flushHandler)
                 }
             )
         }
@@ -2228,14 +2231,9 @@ public struct DiagnosticsDrawerView: View {
             } else if viewModel.selectedDiagnosticTab == 1 {
                 PreflightChecklistView(viewModel: viewModel)
             } else if viewModel.selectedDiagnosticTab == 2 {
-                ScrollView {
-                    Text(viewModel.consoleLog.isEmpty ? "No transcript output yet." : viewModel.consoleLog)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .textSelection(.enabled)
-                }
-                .background(Color(NSColor.textBackgroundColor))
+                VirtualTeXTranscriptView(
+                    transcript: viewModel.consoleLog.isEmpty ? "No transcript output yet." : viewModel.consoleLog
+                )
             } else {
                 List(contextAnalysis.items) { item in
                     HStack(alignment: .top, spacing: 12) {
@@ -2426,6 +2424,57 @@ public struct DiagnosticsDrawerView: View {
         case .error: return .red
         case .warning: return .orange
         case .info: return .blue
+        }
+    }
+}
+
+/// Non-contiguous AppKit `NSTextView` wrapper for multi-thousand-line TeX `.log` transcripts so opening or scrolling
+/// the transcript drawer never triggers O(N) SwiftUI `Text` layout stalls.
+struct VirtualTeXTranscriptView: NSViewRepresentable {
+    let transcript: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = NSColor.textBackgroundColor
+
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = true
+        textStorage.addLayoutManager(layoutManager)
+
+        let textContainer = NSTextContainer(
+            containerSize: NSSize(width: scrollView.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+        )
+        textContainer.widthTracksTextView = true
+        layoutManager.addTextContainer(textContainer)
+
+        let textView = NSTextView(frame: .zero, textContainer: textContainer)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        textView.textColor = NSColor.labelColor
+        textView.backgroundColor = NSColor.textBackgroundColor
+        textView.string = transcript
+
+        scrollView.documentView = textView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        if textView.string != transcript {
+            textView.string = transcript
         }
     }
 }

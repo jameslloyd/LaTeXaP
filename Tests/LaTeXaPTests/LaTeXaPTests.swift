@@ -3642,4 +3642,153 @@ struct LaTeXaPTests {
         // 30 consecutive main-thread keystrokes in DocumentViewModel must complete in < 45 ms total (< 1.5 ms/keystroke)
         #expect(vmTotalMs < 45.0)
     }
+
+    @Test func indexedSyncTeXParserMatchesLinearReferenceAndRunsSubMillisecondOn50kBoxes() {
+        var lines: [String] = [
+            "SyncTeX Version:1",
+            "Input:1:/tmp/thesis.tex",
+            "Magnification:1000",
+            "Unit:1"
+        ]
+        lines.reserveCapacity(50_200)
+
+        let totalPages = 50
+        let boxesPerPage = 1_000
+        var lineCounter = 2
+        for page in 1...totalPages {
+            lines.append("{\(page)")
+            for row in 0..<boxesPerPage {
+                let srcLine = lineCounter + (row / 2) * 3
+                let xSp = 4_736_286 + (row % 4) * 2_000_000
+                let ySp = 5_000_000 + row * 40_000
+                let wSp = (row % 2 == 0) ? 14_000_000 : 8_000_000
+                lines.append("h1,\(srcLine):\(xSp),\(ySp):\(wSp),786432,196608")
+            }
+            lines.append("}\(page)")
+            lineCounter += 1_600
+        }
+
+        let rawData = Data(lines.joined(separator: "\n").utf8)
+        let parsed = SyncTeXParser.parse(decompressedData: rawData)
+        #expect(parsed.inputs[1] == "/tmp/thesis.tex")
+        #expect(parsed.boxes.count == 50_000)
+
+        // Exact line lookup
+        let exact = parsed.forwardSearch(line: 5)
+        #expect(exact?.line == 5)
+        #expect(exact?.page == 1)
+
+        // Nearest-line fallback when cursor sits on blank line 6 (between 5 and 8 -> closest is 5, distance 1 vs 2)
+        let nearest = parsed.forwardSearch(line: 6)
+        #expect(nearest?.line == 5)
+        let nearestUp = parsed.forwardSearch(line: 7)
+        #expect(nearestUp?.line == 8)
+
+        // Page-partitioned backward lookup on page 25
+        if let page25Box = parsed.boxes.first(where: { $0.page == 25 }) {
+            let backLine = parsed.backwardSearch(page: 25, xPt: page25Box.xPt + 4, yTopPt: page25Box.yTopPt - 2)
+            #expect(backLine == page25Box.line)
+        }
+
+        // Benchmark: 1,000 forward lookups across 50,000 boxes must finish in < 20 ms total (< 0.02 ms/lookup)
+        let lookupStart = ContinuousClock.now
+        for i in 1...1_000 {
+            _ = parsed.forwardSearch(line: i * 40)
+        }
+        let lookupElapsed = ContinuousClock.now - lookupStart
+        let lookupMs = Double(lookupElapsed.components.seconds) * 1000.0 +
+            Double(lookupElapsed.components.attoseconds) / 1e15
+        #expect(lookupMs < 20.0)
+    }
+
+    @Test @MainActor func coalescedEditorFlushGuaranteesImmediateSyncBeforeActions() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPFlushTests-\(UUID().uuidString)", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPFlushTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        vm.autoCompileEnabled = false
+
+        var pendingBuffer = "\\documentclass{article}\n\\begin{document}\nCoalesced needle text\n\\end{document}\n"
+        var hasPending = true
+        vm.registerEditorTextFlushHandler { [weak vm] in
+            guard hasPending, let vm else { return }
+            hasPending = false
+            vm.sourceText = pendingBuffer
+        }
+
+        // Find Bar synchronously flushes pending keystrokes before searching
+        vm.findQuery = "needle"
+        vm.openFindBar(withReplace: false, seedFromSelection: false)
+        #expect(vm.sourceText.contains("Coalesced needle text"))
+        #expect(vm.findMatches.count == 1)
+
+        // Switching editor buffer target (.tex -> .bib) flushes pending edits before target switches
+        pendingBuffer = "\\documentclass{article}\n\\begin{document}\nFlushed before bib switch\n\\end{document}\n"
+        hasPending = true
+        vm.activeEditorTarget = .bib
+        #expect(vm.sourceText.contains("Flushed before bib switch"))
+    }
+
+    @Test func backgroundStaticAnalyzersBenchmarkOnLargeManuscript() {
+        let chunk = """
+        \\section{Experimental Results}
+        We measured diffraction maxima \\cite{young2020} across Equation~\\ref{eq:main} with $\\lambda = 532$ nm.
+        \\begin{equation}
+        y_n = \\frac{n \\lambda z}{d} \\label{eq:main}
+        \\end{equation}
+
+        """
+        let doc = """
+        \\documentclass{article}
+        \\usepackage{amsmath,graphicx}
+        \\begin{document}
+        \\begin{abstract}
+        Concise summary of experimental laser diffraction measurements.
+        \\end{abstract}
+        \(String(repeating: chunk, count: 160))
+        \\end{document}
+        """
+        let bib = "@article{young2020, author={Young, T.}, title={Interference}, year={2020}}"
+
+        let start = ContinuousClock.now
+        let outline = OutlineParser.parse(source: doc)
+        let lint = Expl3Linter.lint(source: doc)
+        let bibs = BibliographyService.extractEntries(fromSource: doc, bibFileContent: bib)
+        let labels = BibliographyService.extractLabels(from: doc)
+        let docStats = Expl3Linter.computeStatistics(source: doc)
+        let acadStats = Expl3Linter.computeAcademicStatistics(source: doc, bibEntries: bibs, pageCount: 12)
+        let preflight = AcademicPreflightService.analyze(
+            source: doc,
+            bibEntries: bibs,
+            diagnostics: lint,
+            stats: acadStats,
+            precomputedLabels: labels
+        )
+        let elapsed = ContinuousClock.now - start
+        let totalMs = Double(elapsed.components.seconds) * 1000.0 +
+            Double(elapsed.components.attoseconds) / 1e15
+
+        #expect(outline.count == 160)
+        #expect(lint.isEmpty)
+        #expect(bibs.count == 1)
+        #expect(labels.count == 1)
+        #expect(docStats.wordCount > 1_500)
+        #expect(acadStats.abstractWordCount == 7)
+        #expect(preflight.unresolvedCitations.isEmpty)
+        #expect(preflight.unresolvedReferences.isEmpty)
+        #expect(totalMs < 150.0)
+    }
 }

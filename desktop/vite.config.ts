@@ -34,6 +34,23 @@ export default defineConfig({
   clearScreen: false,
   build: {
     target: "esnext",
+    chunkSizeWarningLimit: 650,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("pdfjs-dist")) {
+            return "vendor-pdfjs";
+          }
+          if (id.includes("@codemirror") || id.includes("@lezer")) {
+            return "vendor-codemirror";
+          }
+          if (id.includes("node_modules/react") || id.includes("lucide-react")) {
+            return "vendor-ui";
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 1420,

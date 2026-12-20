@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 public enum LocalCommitLLMError: LocalizedError, Equatable, Sendable {
@@ -62,6 +63,14 @@ public actor LocalCommitLLMService: CommitMessageGenerating {
     private let ollamaBaseURL: URL
     private let urlSession: URLSession
 
+    // Warm 3-minute idle-expiring loopback Metal llama-server state (<200ms commit suggestions, 0 MB idle RAM)
+    private let warmIdleTimeoutNanoseconds: UInt64 = 180_000_000_000
+    private var warmServerProcess: Process?
+    private var warmServerPreset: LocalGGUFModelPreset?
+    private var warmServerPort: UInt16?
+    private var warmServerAPIKey: String?
+    private var warmServerIdleTask: Task<Void, Never>?
+
     public nonisolated var isAppleSiliconNative: Bool {
         #if arch(arm64)
         return true
@@ -105,6 +114,17 @@ public actor LocalCommitLLMService: CommitMessageGenerating {
 
     private var llamaCompletionExecutableURL: URL {
         runtimeDirectory.appendingPathComponent("llama-completion", isDirectory: false)
+    }
+
+    private var llamaServerExecutableURL: URL {
+        runtimeDirectory.appendingPathComponent("llama-server", isDirectory: false)
+    }
+
+    deinit {
+        warmServerIdleTask?.cancel()
+        if let proc = warmServerProcess, proc.isRunning {
+            proc.terminate()
+        }
     }
 
     public func installedPresets() async -> Set<LocalGGUFModelPreset> {
@@ -271,6 +291,9 @@ public actor LocalCommitLLMService: CommitMessageGenerating {
     }
 
     public func deleteModelPreset(_ preset: LocalGGUFModelPreset) async throws {
+        if warmServerPreset == preset {
+            shutdownWarmLlamaServer()
+        }
         let modelURL = modelsDirectory.appendingPathComponent(preset.fileName)
         guard !Self.isSymbolicLink(modelURL) else {
             throw LocalCommitLLMError.unsafeStorageDirectory("Refused to delete symlinked model file.")
@@ -370,7 +393,9 @@ public actor LocalCommitLLMService: CommitMessageGenerating {
         let regularFiles = contents.filter { !Self.isSymbolicLink($0) }
         let dylibs = regularFiles.filter { $0.lastPathComponent.contains(".dylib") }
         let executables = regularFiles.filter {
-            $0.lastPathComponent == "llama-completion" || $0.lastPathComponent == "llama-cli"
+            $0.lastPathComponent == "llama-completion" ||
+            $0.lastPathComponent == "llama-cli" ||
+            $0.lastPathComponent == "llama-server"
         }
 
         for target in dylibs + executables {
@@ -536,11 +561,21 @@ public actor LocalCommitLLMService: CommitMessageGenerating {
             throw LocalCommitLLMError.unsupportedArchitecture
         }
         let fm = FileManager.default
-        let exeURL = llamaCompletionExecutableURL
         let modelURL = modelsDirectory.appendingPathComponent(preset.fileName)
-        guard fm.isExecutableFile(atPath: exeURL.path),
-              !Self.isSymbolicLink(modelURL),
+        guard !Self.isSymbolicLink(modelURL),
               fm.fileExists(atPath: modelURL.path) else {
+            throw LocalCommitLLMError.runtimeNotInstalled
+        }
+
+        // Fast path: use warm 3-minute idle-expiring loopback `llama-server` (~120-200ms after first load)
+        if fm.isExecutableFile(atPath: llamaServerExecutableURL.path),
+           let warmResult = try? await runWarmLlamaServerGeneration(summary: summary, preset: preset, modelURL: modelURL) {
+            return warmResult
+        }
+
+        // Fallback path: one-shot `llama-completion` subprocess
+        let exeURL = llamaCompletionExecutableURL
+        guard fm.isExecutableFile(atPath: exeURL.path) else {
             throw LocalCommitLLMError.runtimeNotInstalled
         }
 
@@ -585,6 +620,179 @@ public actor LocalCommitLLMService: CommitMessageGenerating {
 
         return Self.sanitizeCommitSuggestion(
             rawOutput: output.stdout,
+            engineBadge: "\(preset.shortName) • Metal",
+            fallbackSubject: summary.heuristicSuggestion.subject
+        )
+    }
+
+    // MARK: - Warm 3-Minute Idle-Expiring Loopback Metal `llama-server`
+
+    public func shutdownWarmLlamaServer() {
+        warmServerIdleTask?.cancel()
+        warmServerIdleTask = nil
+        if let proc = warmServerProcess, proc.isRunning {
+            proc.terminate()
+        }
+        warmServerProcess = nil
+        warmServerPreset = nil
+        warmServerPort = nil
+        warmServerAPIKey = nil
+    }
+
+    private func resetWarmServerIdleTimer() {
+        warmServerIdleTask?.cancel()
+        let timeoutNs = warmIdleTimeoutNanoseconds
+        warmServerIdleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: timeoutNs)
+            guard !Task.isCancelled else { return }
+            await self?.shutdownWarmLlamaServer()
+        }
+    }
+
+    private static func allocateEphemeralLoopbackPort() -> UInt16? {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let bindRes = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindRes == 0 else { return nil }
+
+        var assigned = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameRes = withUnsafeMutablePointer(to: &assigned) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.getsockname(fd, $0, &len)
+            }
+        }
+        guard nameRes == 0 else { return nil }
+        return UInt16(bigEndian: assigned.sin_port)
+    }
+
+    private func ensureWarmLlamaServerRunning(
+        preset: LocalGGUFModelPreset,
+        modelURL: URL
+    ) async throws -> (port: UInt16, apiKey: String) {
+        if let proc = warmServerProcess,
+           proc.isRunning,
+           warmServerPreset == preset,
+           let port = warmServerPort,
+           let key = warmServerAPIKey {
+            resetWarmServerIdleTimer()
+            return (port, key)
+        }
+
+        shutdownWarmLlamaServer()
+
+        guard let port = Self.allocateEphemeralLoopbackPort() else {
+            throw LocalCommitLLMError.inferenceFailed("Could not allocate local loopback port.")
+        }
+        let apiKey = UUID().uuidString.replacingOccurrences(of: "-", with: "") +
+            UUID().uuidString.replacingOccurrences(of: "-", with: "")
+
+        let proc = Process()
+        proc.executableURL = llamaServerExecutableURL
+        proc.currentDirectoryURL = runtimeDirectory
+        proc.arguments = [
+            "-m", modelURL.path,
+            "--host", "127.0.0.1",
+            "--port", String(port),
+            "-c", "2048",
+            "-ngl", "99",
+            "--log-disable"
+        ]
+        var env = ProcessInfo.processInfo.environment
+        env["DYLD_LIBRARY_PATH"] = runtimeDirectory.path
+        env["LLAMA_API_KEY"] = apiKey
+        proc.environment = env
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        proc.standardInput = FileHandle.nullDevice
+
+        try proc.run()
+        warmServerProcess = proc
+        warmServerPreset = preset
+        warmServerPort = port
+        warmServerAPIKey = apiKey
+
+        // Poll 127.0.0.1:<port>/health up to 6.5s
+        let healthURL = URL(string: "http://127.0.0.1:\(port)/health")!
+        var isHealthy = false
+        for _ in 0..<100 {
+            try Task.checkCancellation()
+            guard proc.isRunning else { break }
+            var req = URLRequest(url: healthURL)
+            req.timeoutInterval = 0.4
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            if let (_, resp) = try? await urlSession.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               http.statusCode == 200 {
+                isHealthy = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 65_000_000)
+        }
+
+        guard isHealthy, proc.isRunning else {
+            shutdownWarmLlamaServer()
+            throw LocalCommitLLMError.inferenceFailed("Warm Metal llama-server did not become healthy in time.")
+        }
+
+        resetWarmServerIdleTimer()
+        return (port, apiKey)
+    }
+
+    private func runWarmLlamaServerGeneration(
+        summary: LaTeXCommitDiffSummary,
+        preset: LocalGGUFModelPreset,
+        modelURL: URL
+    ) async throws -> CommitMessageSuggestion {
+        let (port, apiKey) = try await ensureWarmLlamaServerRunning(preset: preset, modelURL: modelURL)
+        defer { resetWarmServerIdleTimer() }
+
+        let endpoint = URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+
+        let userPrompt = Self.buildUserInstructionPrompt(
+            diffPromptContext: summary.promptContext,
+            useNoThinkDirective: preset.usesNoThinkDirective
+        )
+        let body: [String: Any] = [
+            "messages": [
+                ["role": "system", "content": Self.systemInstructionPrompt],
+                ["role": "user", "content": userPrompt]
+            ],
+            "temperature": 0.2,
+            "max_tokens": 96,
+            "stream": false
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await urlSession.data(for: req)
+        guard let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any],
+              let content = message["content"] as? String else {
+            throw LocalCommitLLMError.inferenceFailed("Unexpected response from warm Metal llama-server.")
+        }
+
+        return Self.sanitizeCommitSuggestion(
+            rawOutput: content,
             engineBadge: "\(preset.shortName) • Metal",
             fallbackSubject: summary.heuristicSuggestion.subject
         )

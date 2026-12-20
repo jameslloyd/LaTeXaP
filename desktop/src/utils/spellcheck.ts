@@ -1368,6 +1368,27 @@ function lineForOffset(offset: number, lineStarts: number[]): number {
   return Math.max(1, high + 1);
 }
 
+const nspellCorrectCache = new Map<string, boolean>();
+const nspellSuggestCache = new Map<string, string[]>();
+
+function isCheckerWordCorrectCached(checker: NSpellInstance, word: string): boolean {
+  const hit = nspellCorrectCache.get(word);
+  if (hit !== undefined) return hit;
+  const ok = checker.correct(word);
+  if (nspellCorrectCache.size > 8192) nspellCorrectCache.clear();
+  nspellCorrectCache.set(word, ok);
+  return ok;
+}
+
+function getCheckerSuggestionsCached(checker: NSpellInstance, word: string): string[] {
+  const hit = nspellSuggestCache.get(word);
+  if (hit !== undefined) return hit;
+  const guesses = checker.suggest(word).slice(0, 6);
+  if (nspellSuggestCache.size > 4096) nspellSuggestCache.clear();
+  nspellSuggestCache.set(word, guesses);
+  return guesses;
+}
+
 export function scanProseSpelling(
   source: string,
   options: {
@@ -1413,12 +1434,12 @@ export function scanProseSpelling(
     let isMisspelled = Boolean(usToUk);
     if (!isMisspelled && checker) {
       isMisspelled =
-        !checker.correct(word) &&
-        !checker.correct(lowered) &&
+        !isCheckerWordCorrectCached(checker, word) &&
+        !isCheckerWordCorrectCached(checker, lowered) &&
         !(
           word.endsWith("'s") &&
-          (checker.correct(word.slice(0, -2)) ||
-            checker.correct(lowered.slice(0, -2)))
+          (isCheckerWordCorrectCached(checker, word.slice(0, -2)) ||
+            isCheckerWordCorrectCached(checker, lowered.slice(0, -2)))
         );
     }
 
@@ -1429,7 +1450,7 @@ export function scanProseSpelling(
       suggestions.push(matchWordCase(word, usToUk));
     }
     if (checker && suggestions.length < 5) {
-      for (const guess of checker.suggest(word).slice(0, 6)) {
+      for (const guess of getCheckerSuggestionsCached(checker, word)) {
         if (
           !suggestions.some(
             (existing) => existing.toLowerCase() === guess.toLowerCase()

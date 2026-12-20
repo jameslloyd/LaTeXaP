@@ -666,6 +666,7 @@ public final class LaTeXEditorTextView: NSTextView {
     public var onFindNext: (() -> Void)?
     public var onFindPrevious: (() -> Void)?
     public var onUseSelectionForFind: (() -> Void)?
+    public var onFlushPendingEdits: (() -> Void)?
     public var editorFontSize: CGFloat = 13.5 {
         didSet {
             if oldValue != editorFontSize {
@@ -767,11 +768,24 @@ public final class LaTeXEditorTextView: NSTextView {
 
     public override func paste(_ sender: Any?) {
         if let onPasteImage, let payload = Self.extractClipboardImagePayload(from: NSPasteboard.general) {
+            onFlushPendingEdits?()
             let cursorRect = cursorAnchorRectInView()
             onPasteImage(payload, cursorRect, self)
             return
         }
         super.paste(sender)
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command) {
+            onFlushPendingEdits?()
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        onFlushPendingEdits?()
+        return super.resignFirstResponder()
     }
 
     private func cursorAnchorRectInView() -> NSRect {
@@ -1081,6 +1095,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     public var onFindNext: (() -> Void)?
     public var onFindPrevious: (() -> Void)?
     public var onUseSelectionForFind: (() -> Void)?
+    public var registerTextFlushHandler: ((@escaping () -> Void) -> Void)?
 
     public init(
         text: Binding<String>,
@@ -1113,7 +1128,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         onOpenFindBar: ((Bool) -> Void)? = nil,
         onFindNext: (() -> Void)? = nil,
         onFindPrevious: (() -> Void)? = nil,
-        onUseSelectionForFind: (() -> Void)? = nil
+        onUseSelectionForFind: (() -> Void)? = nil,
+        registerTextFlushHandler: ((@escaping () -> Void) -> Void)? = nil
     ) {
         self._text = text
         self._cursorLine = cursorLine
@@ -1147,6 +1163,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         self.onFindNext = onFindNext
         self.onFindPrevious = onFindPrevious
         self.onUseSelectionForFind = onUseSelectionForFind
+        self.registerTextFlushHandler = registerTextFlushHandler
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -1230,6 +1247,13 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         context.coordinator.lastFontSize = fontSize
         context.coordinator.lastFontName = fontName
         context.coordinator.lastEditorTheme = editorTheme
+        let coordinator = context.coordinator
+        textView.onFlushPendingEdits = { [weak coordinator] in
+            coordinator?.flushPendingTextToBindingIfNeeded()
+        }
+        registerTextFlushHandler? { [weak coordinator] in
+            coordinator?.flushPendingTextToBindingIfNeeded()
+        }
 
         applyTheme(to: scrollView, textView: textView, gutter: gutter)
 
@@ -1274,9 +1298,14 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.onFindNext = onFindNext
         textView.onFindPrevious = onFindPrevious
         textView.onUseSelectionForFind = onUseSelectionForFind
+        let coordinatorRef = context.coordinator
+        registerTextFlushHandler? { [weak coordinatorRef] in
+            coordinatorRef?.flushPendingTextToBindingIfNeeded()
+        }
 
         if let repRequest = pendingReplacement,
            context.coordinator.lastHandledReplacementID != repRequest.id {
+            context.coordinator.flushPendingTextToBindingIfNeeded()
             context.coordinator.lastHandledReplacementID = repRequest.id
             context.coordinator.applyUndoableReplacement(repRequest, expectedFinalText: text)
             DispatchQueue.main.async {
@@ -1297,7 +1326,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
             applyTheme(to: scrollView, textView: textView, gutter: context.coordinator.gutterView)
         }
 
-        if (textView.string != text && !context.coordinator.isEditingText) || themeOrFontChanged {
+        if (textView.string != text && !context.coordinator.isEditingText && !context.coordinator.hasUnflushedEditorText) || themeOrFontChanged {
             let oldText = textView.string
             let selectedRanges = textView.selectedRanges
             let adjustedRanges: [NSValue]
@@ -1389,6 +1418,9 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         var lastHandledReplacementID: UUID?
         var lastHandledFocusRangeID: UUID?
 
+        var hasUnflushedEditorText = false
+        private var pendingTextFlushWorkItem: DispatchWorkItem?
+
         var cachedLineStartOffsets: [Int] = [0]
         private var lastReportedCursorLine: Int = -1
         private var lastReportedSelectionLoc: Int = -1
@@ -1414,6 +1446,34 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
 
         func invalidateOverlayCache() {
             hasAppliedOverlayState = false
+        }
+
+        public func flushPendingTextToBindingIfNeeded() {
+            pendingTextFlushWorkItem?.cancel()
+            pendingTextFlushWorkItem = nil
+            guard hasUnflushedEditorText, let textView = textView else { return }
+            hasUnflushedEditorText = false
+            let wasEditing = isEditingText
+            isEditingText = true
+            let latest = textView.string
+            if parent.text != latest {
+                parent.text = latest
+            }
+            isEditingText = wasEditing
+        }
+
+        private func scheduleCoalescedTextFlush() {
+            hasUnflushedEditorText = true
+            pendingTextFlushWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.flushPendingTextToBindingIfNeeded()
+            }
+            pendingTextFlushWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(65), execute: work)
+        }
+
+        public func textDidEndEditing(_ notification: Notification) {
+            flushPendingTextToBindingIfNeeded()
         }
 
         override init() {
@@ -1464,7 +1524,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                 lightBackground: parent.editorTheme.isLight,
                 targetRange: editedRange
             )
-            parent.text = textView.string
+            scheduleCoalescedTextFlush()
             updateCursorLine()
             refreshAutoComplete()
             textView.invalidateActiveLineHighlight()
@@ -1614,6 +1674,9 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
             dismissAutoComplete()
 
             if textView.shouldChangeText(in: query.replacementRange, replacementString: cleanText) {
+                pendingTextFlushWorkItem?.cancel()
+                pendingTextFlushWorkItem = nil
+                hasUnflushedEditorText = false
                 isEditingText = true
                 textStorage.replaceCharacters(in: query.replacementRange, with: cleanText)
                 textView.didChangeText()
@@ -1691,6 +1754,9 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         }
 
         func applyUndoableReplacement(_ request: EditorReplacementRequest, expectedFinalText: String) {
+            pendingTextFlushWorkItem?.cancel()
+            pendingTextFlushWorkItem = nil
+            hasUnflushedEditorText = false
             guard let textView = textView,
                   let textStorage = textView.textStorage else { return }
             guard textView.string != expectedFinalText, !request.items.isEmpty else { return }
@@ -1823,6 +1889,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         }
 
         func performCaretInsertion(_ request: EditorInsertionRequest) {
+            flushPendingTextToBindingIfNeeded()
             guard let textView = textView,
                   let textStorage = textView.textStorage else { return }
             let sel = textView.selectedRange()

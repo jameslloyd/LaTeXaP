@@ -1,6 +1,6 @@
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -18,12 +18,39 @@ pub struct SyncTeXBox {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncTeXIndex {
     pub boxes: Vec<SyncTeXBox>,
+    #[serde(skip)]
+    by_line: BTreeMap<usize, SyncTeXBox>,
+    #[serde(skip)]
+    by_page: HashMap<usize, Vec<SyncTeXBox>>,
 }
 
-/// Parses a gzipped `.synctex.gz` (or plain `.synctex`) file into a lightweight
-/// coordinate index for bidirectional forward (editor -> PDF) and backward (PDF -> editor) sync.
-/// All coordinates are stored in PDF points (1 pt = 1/72 in) with top-left origin,
-/// matching SyncTeX's native top-down coordinate system (`v` grows downward).
+impl SyncTeXIndex {
+    pub fn from_boxes(boxes: Vec<SyncTeXBox>) -> Self {
+        let mut by_line: BTreeMap<usize, SyncTeXBox> = BTreeMap::new();
+        let mut by_page: HashMap<usize, Vec<SyncTeXBox>> = HashMap::new();
+
+        for b in &boxes {
+            by_line
+                .entry(b.line)
+                .and_modify(|existing| {
+                    if b.width > existing.width {
+                        *existing = b.clone();
+                    }
+                })
+                .or_insert_with(|| b.clone());
+            by_page.entry(b.page).or_default().push(b.clone());
+        }
+
+        Self {
+            boxes,
+            by_line,
+            by_page,
+        }
+    }
+}
+
+/// Parses a gzipped `.synctex.gz` (or plain `.synctex`) file into an indexed
+/// coordinate map for O(log L) forward (editor -> PDF) and page-scoped backward (PDF -> editor) sync.
 pub fn parse_synctex_file(path: &Path) -> Result<SyncTeXIndex, String> {
     let mut file = File::open(path).map_err(|e| format!("Failed to open synctex file: {e}"))?;
     let mut raw_bytes = Vec::new();
@@ -108,12 +135,6 @@ pub fn parse_synctex_text(content: &str) -> SyncTeXIndex {
             continue;
         }
 
-        // SyncTeX box records:
-        // h<tag>,<line>:<h>,<v>:<W>,<H>,<D>
-        // v<tag>,<line>:<h>,<v>:<W>,<H>,<D>
-        // [<tag>,<line>:<h>,<v>:<W>,<H>,<D>
-        // (<tag>,<line>:<h>,<v>:<W>,<H>,<D>
-        // x<tag>,<line>:<h>,<v>
         let first = line.as_bytes()[0] as char;
         if !matches!(first, 'h' | 'v' | '[' | '(' | 'x' | 'k' | 'g') || current_page == 0 {
             continue;
@@ -140,7 +161,6 @@ pub fn parse_synctex_text(content: &str) -> SyncTeXIndex {
                 continue;
             }
         }
-        // Line may include optional ",column"
         let line_only = line_s.split(',').next().unwrap_or(line_s);
         let Ok(src_line) = line_only.parse::<usize>() else {
             continue;
@@ -156,7 +176,6 @@ pub fn parse_synctex_text(content: &str) -> SyncTeXIndex {
             continue;
         };
 
-        // SyncTeX scaling factor to PDF points (72.27 pt/in vs 72 bp/in)
         let scale = unit * (magnification / 1000.0) / 65781.76;
         let x = (h_raw + x_offset_sp) * scale;
         let y = (v_raw + y_offset_sp) * scale;
@@ -189,11 +208,31 @@ pub fn parse_synctex_text(content: &str) -> SyncTeXIndex {
     }
 
     let _ = input_files;
-    SyncTeXIndex { boxes }
+    SyncTeXIndex::from_boxes(boxes)
 }
 
-/// Forward Sync: find the best PDF box for a given 1-based editor line.
+/// O(log L) Forward Sync: find the best PDF box for a given 1-based editor line.
 pub fn forward_lookup(index: &SyncTeXIndex, target_line: usize) -> Option<SyncTeXBox> {
+    if !index.by_line.is_empty() {
+        if let Some(exact) = index.by_line.get(&target_line) {
+            return Some(exact.clone());
+        }
+        let prev = index.by_line.range(..target_line).next_back();
+        let next = index.by_line.range(target_line..).next();
+        return match (prev, next) {
+            (Some((&l1, b1)), Some((&l2, b2))) => {
+                if target_line.abs_diff(l1) <= l2.abs_diff(target_line) {
+                    Some(b1.clone())
+                } else {
+                    Some(b2.clone())
+                }
+            }
+            (Some((_, b1)), None) => Some(b1.clone()),
+            (None, Some((_, b2))) => Some(b2.clone()),
+            (None, None) => None,
+        };
+    }
+
     index
         .boxes
         .iter()
@@ -201,9 +240,19 @@ pub fn forward_lookup(index: &SyncTeXIndex, target_line: usize) -> Option<SyncTe
         .cloned()
 }
 
-/// Backward Sync: find the closest 1-based editor line for a click `(x, y)` in PDF points
-/// (top-left origin) on `page`.
+/// Page-partitioned Backward Sync: find the closest 1-based editor line for `(x, y)` on `page`.
 pub fn backward_lookup(index: &SyncTeXIndex, page: usize, x: f64, y: f64) -> Option<usize> {
+    if let Some(page_boxes) = index.by_page.get(&page) {
+        return page_boxes
+            .iter()
+            .min_by(|a, b| {
+                let da = box_distance(a, x, y);
+                let db = box_distance(b, x, y);
+                da.total_cmp(&db)
+            })
+            .map(|b| b.line);
+    }
+
     index
         .boxes
         .iter()
@@ -231,7 +280,6 @@ fn box_distance(b: &SyncTeXBox, x: f64, y: f64) -> f64 {
     } else {
         0.0
     };
-    // Weight vertical proximity slightly higher for multi-line paragraphs
     (dx * dx + (dy * 2.0) * (dy * 2.0)).sqrt()
 }
 
@@ -259,6 +307,9 @@ h1,28:4736286,18945146:19734528,786432,0
         let fwd = forward_lookup(&index, 27).expect("expected forward box");
         assert_eq!(fwd.page, 1);
         assert_eq!(fwd.line, 28);
+
+        let exact = forward_lookup(&index, 12).expect("expected exact line 12");
+        assert_eq!(exact.line, 12);
 
         let back = backward_lookup(&index, 1, fwd.x + 10.0, fwd.y + 4.0)
             .expect("expected backward line");
