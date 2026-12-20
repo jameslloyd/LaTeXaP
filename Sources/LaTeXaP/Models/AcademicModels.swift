@@ -2,17 +2,198 @@ import Foundation
 
 // MARK: - Bibliography, Citations & Style Models
 
-public enum EditorBufferTarget: String, Codable, CaseIterable, Identifiable, Sendable {
+public enum EditorBufferTarget: Codable, Hashable, Identifiable, Sendable {
     case tex
     case bib
+    case projectFile(relativePath: String)
+
+    public static var allCases: [EditorBufferTarget] { [.tex, .bib] }
+
+    public var rawValue: String {
+        switch self {
+        case .tex:
+            return "tex"
+        case .bib:
+            return "bib"
+        case .projectFile(let relativePath):
+            return "file:\(relativePath)"
+        }
+    }
+
+    public init?(rawValue: String) {
+        if rawValue == "tex" {
+            self = .tex
+        } else if rawValue == "bib" {
+            self = .bib
+        } else if rawValue.hasPrefix("file:") {
+            let rel = String(rawValue.dropFirst(5))
+            guard !rel.isEmpty else { return nil }
+            self = .projectFile(relativePath: rel)
+        } else {
+            return nil
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let parsed = EditorBufferTarget(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid EditorBufferTarget '\(raw)'")
+        }
+        self = parsed
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .tex: return "Document (.tex)"
-        case .bib: return "Bibliography (.bib)"
+        case .tex:
+            return "Document (.tex)"
+        case .bib:
+            return "Bibliography (.bib)"
+        case .projectFile(let relativePath):
+            return relativePath
         }
+    }
+
+    public func tabTitle(mainTexName: String = "main.tex", mainBibName: String = "references.bib") -> String {
+        switch self {
+        case .tex:
+            return mainTexName
+        case .bib:
+            return mainBibName
+        case .projectFile(let relativePath):
+            return (relativePath as NSString).lastPathComponent
+        }
+    }
+
+    public var relativeSubfilePath: String? {
+        if case .projectFile(let rel) = self {
+            return rel
+        }
+        return nil
+    }
+
+    public var fileExtensionLowercased: String {
+        switch self {
+        case .tex:
+            return "tex"
+        case .bib:
+            return "bib"
+        case .projectFile(let rel):
+            return (rel as NSString).pathExtension.lowercased()
+        }
+    }
+
+    public var isTeXLikeSource: Bool {
+        switch self {
+        case .tex:
+            return true
+        case .bib:
+            return false
+        case .projectFile:
+            let ext = fileExtensionLowercased
+            return ["tex", "ltx", "sty", "cls", "tikz", "def", "cfg", "clo"].contains(ext)
+        }
+    }
+
+    public var isProseTeXDocument: Bool {
+        switch self {
+        case .tex:
+            return true
+        case .bib:
+            return false
+        case .projectFile:
+            let ext = fileExtensionLowercased
+            return ext == "tex" || ext == "ltx"
+        }
+    }
+
+    public var isBibSource: Bool {
+        switch self {
+        case .bib:
+            return true
+        case .tex:
+            return false
+        case .projectFile:
+            return fileExtensionLowercased == "bib"
+        }
+    }
+}
+
+public enum ProjectFileKind: String, Codable, Sendable {
+    case mainTex
+    case subTex
+    case bibliography
+    case styleOrClass
+    case figure
+
+    public var symbolName: String {
+        switch self {
+        case .mainTex: return "doc.text.fill"
+        case .subTex: return "doc.text"
+        case .bibliography: return "books.vertical"
+        case .styleOrClass: return "slider.horizontal.3"
+        case .figure: return "photo"
+        }
+    }
+}
+
+public struct ProjectFileItem: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { relativePath }
+    public let name: String
+    public let relativePath: String
+    public let folderPath: String
+    public let kind: ProjectFileKind
+    public let byteSize: Int64
+
+    public init(
+        name: String,
+        relativePath: String,
+        folderPath: String,
+        kind: ProjectFileKind,
+        byteSize: Int64 = 0
+    ) {
+        self.name = name
+        self.relativePath = relativePath
+        self.folderPath = folderPath
+        self.kind = kind
+        self.byteSize = byteSize
+    }
+
+    public var isEditableText: Bool {
+        switch kind {
+        case .mainTex, .subTex, .bibliography, .styleOrClass:
+            return true
+        case .figure:
+            return false
+        }
+    }
+}
+
+public enum EditorTextCommand: Equatable, Sendable {
+    case toggleComment
+    case indentSelection
+    case outdentSelection
+    case wrapBold
+    case wrapItalic
+    case wrapMonospace
+    case wrapInlineMath
+    case wrapEnvironment(String)
+}
+
+public struct EditorCommandRequest: Equatable, Sendable {
+    public let id: UUID
+    public let command: EditorTextCommand
+
+    public init(id: UUID = UUID(), command: EditorTextCommand) {
+        self.id = id
+        self.command = command
     }
 }
 
@@ -437,6 +618,12 @@ public struct FigureInsertConfig: Equatable, Sendable {
 
 public enum SpellCheckLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
     case ukEnglish = "en_GB"
+    case usEnglish = "en_US"
+    case australianEnglish = "en_AU"
+    case canadianEnglish = "en_CA"
+    case german = "de_DE"
+    case french = "fr_FR"
+    case spanish = "es_ES"
 
     public var id: String { rawValue }
 
@@ -444,6 +631,18 @@ public enum SpellCheckLanguage: String, Codable, CaseIterable, Identifiable, Sen
         switch self {
         case .ukEnglish:
             return "English (UK)"
+        case .usEnglish:
+            return "English (US)"
+        case .australianEnglish:
+            return "English (Australia)"
+        case .canadianEnglish:
+            return "English (Canada)"
+        case .german:
+            return "German (Deutsch)"
+        case .french:
+            return "French (Français)"
+        case .spanish:
+            return "Spanish (Español)"
         }
     }
 
@@ -451,13 +650,63 @@ public enum SpellCheckLanguage: String, Codable, CaseIterable, Identifiable, Sen
         switch self {
         case .ukEnglish:
             return "EN-GB"
+        case .usEnglish:
+            return "EN-US"
+        case .australianEnglish:
+            return "EN-AU"
+        case .canadianEnglish:
+            return "EN-CA"
+        case .german:
+            return "DE"
+        case .french:
+            return "FR"
+        case .spanish:
+            return "ES"
         }
     }
 
     public var nsSpellCheckerCode: String {
+        rawValue
+    }
+
+    public var prefersBritishOrthography: Bool {
         switch self {
-        case .ukEnglish:
-            return "en_GB"
+        case .ukEnglish, .australianEnglish:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var prefersAmericanOrthography: Bool {
+        self == .usEnglish
+    }
+
+    /// Parses standard TeXShop / Overleaf `% !TEX spellcheck = <lang>` magic comment tokens.
+    public static func resolveMagicDirectiveToken(_ rawToken: String) -> SpellCheckLanguage? {
+        let cleaned = rawToken
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "_")
+        guard !cleaned.isEmpty else { return nil }
+
+        switch cleaned {
+        case "en_gb", "gb", "uk", "en_uk", "british", "english_uk":
+            return .ukEnglish
+        case "en_us", "us", "en", "american", "english_us":
+            return .usEnglish
+        case "en_au", "au", "australian":
+            return .australianEnglish
+        case "en_ca", "ca", "canadian":
+            return .canadianEnglish
+        case "de", "de_de", "de_at", "de_ch", "german", "deutsch":
+            return .german
+        case "fr", "fr_fr", "fr_ca", "french", "francais", "français":
+            return .french
+        case "es", "es_es", "es_mx", "spanish", "espanol", "español":
+            return .spanish
+        default:
+            return SpellCheckLanguage.allCases.first { $0.rawValue.lowercased() == cleaned }
         }
     }
 }

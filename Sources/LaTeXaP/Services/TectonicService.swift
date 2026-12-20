@@ -44,6 +44,7 @@ public actor TectonicService {
     private var lastCompileSucceeded: Bool = false
     private var lastStagedFontsFingerprint: String?
     private var lastStagedFiguresFingerprint: String?
+    private var lastStagedAdditionalPaths: Set<String> = []
 
     public init(workspaceDirectory: URL? = nil) {
         if let workspaceDirectory {
@@ -373,28 +374,59 @@ public actor TectonicService {
         forceWrite: Bool = true
     ) {
         let fm = FileManager.default
-        let allowedExtensions: Set<String> = ["bib", "sty", "cls", "tex", "bst", "cfg"]
+        let allowedExtensions: Set<String> = ["bib", "sty", "cls", "tex", "ltx", "tikz", "def", "clo", "bst", "cfg"]
         let reservedNames: Set<String> = ["document.tex", "document.pdf", "document.log", "document.synctex.gz"]
+        let resolvedBuildRoot = buildDir.standardizedFileURL.resolvingSymlinksInPath().path
+        let buildRootPrefix = resolvedBuildRoot.hasSuffix("/") ? resolvedBuildRoot : resolvedBuildRoot + "/"
 
-        // Remove stale references.bib staged in buildDir when caller didn't provide one
-        if additionalTextFiles["references.bib"] == nil {
-            let staleBib = buildDir.appendingPathComponent("references.bib")
-            if fm.fileExists(atPath: staleBib.path) {
-                try? fm.removeItem(at: staleBib)
+        var currentValidPaths = Set<String>()
+        for rawName in additionalTextFiles.keys {
+            if let validRel = Self.validatedRelativeTextFilePath(rawName, allowedExtensions: allowedExtensions),
+               !reservedNames.contains(validRel.lowercased()) {
+                currentValidPaths.insert(validRel)
+            }
+        }
+
+        // Remove any previously staged additional text file that is no longer present (including references.bib)
+        var staleCandidates = lastStagedAdditionalPaths.subtracting(currentValidPaths)
+        if !currentValidPaths.contains("references.bib") {
+            staleCandidates.insert("references.bib")
+        }
+        for staleRel in staleCandidates {
+            let staleURL = buildDir.appendingPathComponent(staleRel).standardizedFileURL
+            let resolvedParent = staleURL.deletingLastPathComponent().resolvingSymlinksInPath().path
+            if (resolvedParent == resolvedBuildRoot || resolvedParent.hasPrefix(buildRootPrefix)),
+               fm.fileExists(atPath: staleURL.path) {
+                try? fm.removeItem(at: staleURL)
             }
         }
 
         for (rawName, content) in additionalTextFiles {
-            guard let validLeaf = Self.validatedTextFileLeaf(rawName, allowedExtensions: allowedExtensions),
-                  !reservedNames.contains(validLeaf.lowercased()) else {
+            guard let validRel = Self.validatedRelativeTextFilePath(rawName, allowedExtensions: allowedExtensions),
+                  !reservedNames.contains(validRel.lowercased()) else {
                 continue
             }
-            let destURL = buildDir.appendingPathComponent(validLeaf).standardizedFileURL
+            let destURL = buildDir.appendingPathComponent(validRel).standardizedFileURL
+            let parentDir = destURL.deletingLastPathComponent()
+            if parentDir.path != buildDir.standardizedFileURL.path {
+                try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            }
+            let parentLinkVals = try? parentDir.resourceValues(forKeys: [.isSymbolicLinkKey])
+            guard parentLinkVals?.isSymbolicLink != true else { continue }
+            let resolvedParent = parentDir.resolvingSymlinksInPath().path
+            guard resolvedParent == resolvedBuildRoot || resolvedParent.hasPrefix(buildRootPrefix) else {
+                continue
+            }
+            if let linkVals = try? destURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               linkVals.isSymbolicLink == true {
+                continue
+            }
             if !forceWrite && fm.fileExists(atPath: destURL.path) {
                 continue
             }
             try? content.write(to: destURL, atomically: true, encoding: .utf8)
         }
+        lastStagedAdditionalPaths = currentValidPaths
     }
 
     private func stageFigureAssets(
@@ -515,6 +547,34 @@ public actor TectonicService {
         let ext = URL(fileURLWithPath: leaf).pathExtension.lowercased()
         guard allowedExtensions.contains(ext) else { return nil }
         return leaf
+    }
+
+    public static func validatedRelativeTextFilePath(
+        _ rawPath: String,
+        allowedExtensions: Set<String> = ["bib", "sty", "cls", "tex", "ltx", "tikz", "def", "clo", "bst", "cfg"]
+    ) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("/"),
+              !trimmed.hasPrefix("\\"),
+              !trimmed.contains("\\"),
+              !trimmed.contains(":"),
+              !trimmed.contains("\0") else {
+            return nil
+        }
+        let hasControl = trimmed.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        guard !hasControl else { return nil }
+
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !parts.isEmpty,
+              parts.count <= 6,
+              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") }) else {
+            return nil
+        }
+        let leaf = parts.last ?? ""
+        let ext = URL(fileURLWithPath: leaf).pathExtension.lowercased()
+        guard allowedExtensions.contains(ext) else { return nil }
+        return parts.joined(separator: "/")
     }
 
     private static func validatedSearchDirectoryPath(for dir: URL) -> String? {

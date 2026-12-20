@@ -3791,4 +3791,205 @@ struct LaTeXaPTests {
         #expect(preflight.unresolvedReferences.isEmpty)
         #expect(totalMs < 150.0)
     }
+
+    @Test @MainActor func multiFileProjectTabsOutlineAndFileAwareSyncTeX() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("LaTeXaPMultiFileTests-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let suiteName = "com.latexap.tests.multifile.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let mainURL = tempDir.appendingPathComponent("main.tex")
+        let initialMain = """
+        \\documentclass{article}
+        \\begin{document}
+        \\section{Overview}
+        Root overview text.
+        \\end{document}
+        """
+        try initialMain.write(to: mainURL, atomically: true, encoding: .utf8)
+
+        let vm = DocumentViewModel(userDefaults: defaults, compileOnInit: false)
+        #expect(vm.loadDocumentFromDisk(at: mainURL))
+        #expect(vm.recentDocumentPaths.first == mainURL.standardizedFileURL.path)
+
+        // Reject unsafe traversal subfile paths
+        #expect(TectonicService.validatedRelativeTextFilePath("../escape.tex") == nil)
+        #expect(TectonicService.validatedRelativeTextFilePath("/etc/passwd") == nil)
+        #expect(vm.createNewProjectSubfile(relativePath: "../escape.tex") == false)
+
+        // Create nested .tex subfile & .sty package file with automatic main.tex wiring
+        #expect(vm.createNewProjectSubfile(
+            relativePath: "sections/methods.tex",
+            initialContent: "\\section{Methodology}\n\\label{sec:methods}\nSubfile prose on line 3.\n",
+            insertReferenceIntoMain: true
+        ))
+        #expect(vm.sourceText.contains("\\input{sections/methods}"))
+        #expect(vm.activeEditorTarget == .projectFile(relativePath: "sections/methods.tex"))
+        #expect(vm.openBufferTabs.contains(.projectFile(relativePath: "sections/methods.tex")))
+
+        #expect(vm.createNewProjectSubfile(
+            relativePath: "macros.sty",
+            insertReferenceIntoMain: true
+        ))
+        #expect(vm.sourceText.contains("\\usepackage{macros}"))
+
+        // Project-wide outline and label aggregation across \input{sections/methods}
+        let methodsOutline = vm.outlineItems.first { $0.title == "Methodology" }
+        #expect(methodsOutline != nil)
+        #expect(methodsOutline?.relativeFile == "sections/methods.tex")
+        #expect(vm.documentLabels.contains { $0.label == "sec:methods" })
+
+        if let methodsOutline {
+            vm.activeEditorTarget = .tex
+            vm.jumpToOutlineItem(methodsOutline)
+            #expect(vm.activeEditorTarget == .projectFile(relativePath: "sections/methods.tex"))
+            #expect(vm.jumpToLineRequest == methodsOutline.line)
+        }
+
+        // File-aware forward & backward SyncTeX routing between main.tex (inputID 1) and sections/methods.tex (inputID 2)
+        vm.synctexData = SyncTeXData(
+            inputs: [
+                1: "/tmp/build/document.tex",
+                2: "/tmp/build/./sections/methods.tex"
+            ],
+            boxes: [
+                SyncTeXBox(page: 1, inputID: 1, line: 3, xPt: 72, yTopPt: 110, widthPt: 210, heightPt: 12, depthPt: 3),
+                SyncTeXBox(page: 2, inputID: 2, line: 3, xPt: 72, yTopPt: 240, widthPt: 220, heightPt: 12, depthPt: 3)
+            ]
+        )
+
+        // Forward sync while editing sections/methods.tex line 3 -> jumps to page 2 (not main.tex line 3 on page 1!)
+        vm.activeEditorTarget = .projectFile(relativePath: "sections/methods.tex")
+        vm.cursorLine = 3
+        vm.triggerForwardSync()
+        #expect(vm.forwardSyncBox?.page == 2)
+        #expect(vm.forwardSyncBox?.inputID == 2)
+
+        // Forward sync while editing main.tex line 3 -> jumps to page 1
+        vm.activeEditorTarget = .tex
+        vm.cursorLine = 3
+        vm.triggerForwardSync()
+        #expect(vm.forwardSyncBox?.page == 1)
+        #expect(vm.forwardSyncBox?.inputID == 1)
+
+        // Backward sync clicking page 2 box -> automatically switches editor tab to sections/methods.tex!
+        vm.handleBackwardSync(page: 2, xPt: 95, yTopPt: 240)
+        #expect(vm.activeEditorTarget == .projectFile(relativePath: "sections/methods.tex"))
+        #expect(vm.jumpToLineRequest == 3)
+    }
+
+    @Test func editorTextTransformsFormattingWrappersAndBraceMatching() {
+        let sample = "First line\n  Second line\nThird line"
+        // 1. Toggle comment on lines 1-2 and toggle back off
+        let sel12 = NSRange(location: 0, length: 20)
+        let commented = LaTeXEditorTextTransforms.apply(command: .toggleComment, in: sample, selectedRange: sel12)
+        #expect(commented?.updatedText == "% First line\n  % Second line\nThird line")
+        if let commented {
+            let uncommented = LaTeXEditorTextTransforms.apply(
+                command: .toggleComment,
+                in: commented.updatedText,
+                selectedRange: commented.newSelectedRange
+            )
+            #expect(uncommented?.updatedText == sample)
+        }
+
+        // 2. Indent & Outdent round-trip
+        if let indented = LaTeXEditorTextTransforms.apply(command: .indentSelection, in: sample, selectedRange: sel12) {
+            #expect(indented.updatedText == "  First line\n    Second line\nThird line")
+            let outdented = LaTeXEditorTextTransforms.apply(
+                command: .outdentSelection,
+                in: indented.updatedText,
+                selectedRange: indented.newSelectedRange
+            )
+            #expect(outdented?.updatedText == sample)
+        }
+
+        // 3. Bold / Italic / Math wrap & unwrap toggle
+        let wordDoc = "Important theorem"
+        let wordRange = NSRange(location: 0, length: 9) // "Important"
+        let bolded = LaTeXEditorTextTransforms.apply(command: .wrapBold, in: wordDoc, selectedRange: wordRange)!
+        #expect(bolded.updatedText == "\\textbf{Important} theorem")
+        // Pressing wrapBold again while inner text remains selected unwraps cleanly!
+        let unbolded = LaTeXEditorTextTransforms.apply(command: .wrapBold, in: bolded.updatedText, selectedRange: bolded.newSelectedRange)!
+        #expect(unbolded.updatedText == wordDoc)
+
+        let mathWrapped = LaTeXEditorTextTransforms.apply(command: .wrapInlineMath, in: "x + y", selectedRange: NSRange(location: 0, length: 5))!
+        #expect(mathWrapped.updatedText == "$x + y$")
+
+        let envWrapped = LaTeXEditorTextTransforms.apply(command: .wrapEnvironment("align"), in: "a &= b", selectedRange: NSRange(location: 0, length: 6))!
+        #expect(envWrapped.updatedText == "\\begin{align}\n  a &= b\n\\end{align}")
+
+        // 4. Matching brace finder skips escaped \{ and % comments
+        let braceSource = "\\section{ Outer \\{ literal % { comment }\n  {Inner} }" as NSString
+        let lastCloseIdx = braceSource.length - 1
+        let outerOpenIdx = braceSource.range(of: "{").location
+        let matchedFromOpen = LaTeXEditorTextTransforms.findMatchingBracketPair(in: braceSource, cursorLocation: outerOpenIdx)
+        #expect(matchedFromOpen?.0 == outerOpenIdx)
+        #expect(matchedFromOpen?.1 == lastCloseIdx)
+
+        let matchedFromClose = LaTeXEditorTextTransforms.findMatchingBracketPair(in: braceSource, cursorLocation: lastCloseIdx + 1)
+        #expect(matchedFromClose?.0 == outerOpenIdx)
+        #expect(matchedFromClose?.1 == lastCloseIdx)
+    }
+
+    @Test @MainActor func multiLanguageSpellCheckAndMagicTeXDirectives() {
+        let mixedProse = """
+        \\documentclass{article}
+        \\begin{document}
+        We analyze color in prose, whereas British authors analyse colour with \\textcolor{red}{math $color = 1$}.
+        \\end{document}
+        """
+
+        // 1. UK English (`en_GB`) flags US 'analyze' and 'color', accepting 'analyse' and 'colour' (and ignoring \textcolor & math)
+        let ukIssues = LaTeXSpellCheckService.scan(source: mixedProse, language: .ukEnglish)
+        let ukWords = Set(ukIssues.map(\.word))
+        #expect(ukWords.contains("analyze"))
+        #expect(ukWords.contains("color"))
+        #expect(!ukWords.contains("analyse"))
+        #expect(!ukWords.contains("colour"))
+        #expect(ukIssues.first(where: { $0.word == "color" })?.suggestions.first == "colour")
+
+        // 2. US English (`en_US`) flags UK 'analyse' and 'colour', accepting 'analyze' and 'color'
+        let usIssues = LaTeXSpellCheckService.scan(source: mixedProse, language: .usEnglish)
+        let usWords = Set(usIssues.map(\.word))
+        #expect(usWords.contains("analyse"))
+        #expect(usWords.contains("colour"))
+        #expect(!usWords.contains("analyze"))
+        #expect(!usWords.contains("color"))
+        #expect(usIssues.first(where: { $0.word == "colour" })?.suggestions.first == "color")
+
+        // 3. Magic `% !TEX spellcheck = en-US` and `% !TEX spellcheck = off` directives
+        let suiteName = "com.latexap.tests.magiclang.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vm = DocumentViewModel(userDefaults: defaults, compileOnInit: false)
+        #expect(vm.spellCheckLanguage == .ukEnglish)
+
+        vm.sourceText = """
+        % !TEX spellcheck = en-US
+        \\documentclass{article}
+        \\begin{document}
+        American color is valid here, but British colour is flagged.
+        \\end{document}
+        """
+        vm.refreshSpellingIssues()
+        #expect(vm.effectiveSpellCheckLanguage == .usEnglish)
+        #expect(vm.spellingIssues.map(\.word) == ["colour"])
+
+        vm.sourceText = """
+        % !TEX spellcheck = off
+        \\documentclass{article}
+        \\begin{document}
+        Both color and colour are skipped when disabled via magic directive.
+        \\end{document}
+        """
+        vm.refreshSpellingIssues()
+        #expect(vm.magicSpellCheckDirective == .disabled)
+        #expect(vm.spellingIssues.isEmpty)
+    }
 }

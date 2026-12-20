@@ -8,6 +8,22 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.6.0] — 2026-12-20
+
+### Added & Improved
+- **Multi-File LaTeX Projects, Files Explorer, Open Buffer Tab Strip & File-Aware SyncTeX (`\input` / `\include` / `.sty` / `.cls`)**:
+  - Added a **Files** sidebar explorer (`SidebarTab.files` / **View → Files**) and a dynamic horizontal **Open Buffer Tab Strip** supporting `main.tex`, `references.bib`, nested `.tex` subfiles (`sections/intro.tex`), custom `.sty` packages, and `.cls` document classes with per-tab dirty indicators (`•`), `×` close buttons, and inline **New File** creation (with automatic `\input{...}` / `\usepackage{...}` wiring into `main.tex`).
+  - Upgraded `SyncTeXData` (`SyncTeXParser.swift`) with per-`inputID` O(1) / O(log L) line indexing and `TectonicService` with containment-checked subdirectory staging so **Follow Cursor (`⌥⌘J`)** and **Forward Sync (`⇧⌘J`)** resolve lines within the active `.tex` subfile, while **`⌘-Click` PDF Backward Sync** automatically opens and switches to the corresponding subfile tab at the exact line.
+  - Extended `OutlineParser.parseProject` and label/word-count extraction to follow `\input{...}`, `\include{...}`, and `\subfile{...}` directives in document order with subfile badges and tab-switching jumps.
+- **Code Editor Power Shortcuts, Smart Delimiter Auto-Pairing, Brace Matching, Go to Line (`⌘L`) & `Open Recent`**:
+  - Added single-step undoable editor commands in `LaTeXEditorTextTransforms` (`LaTeXCodeEditorView.swift`) and menu shortcuts (`LaTeXaPApp.swift`): **Toggle `%` Line Comment (`⌘/`)**, **Indent / Outdent Lines (`⌘]` / `⌘[`)**, and toggleable **LaTeX Formatting Wrappers** (**Bold `\textbf{...}` `⌃⌘B`**, **Italic `\emph{...}` `⌘I`**, **Monospace `\texttt{...}` `⇧⌘M`**, **Inline Math `$...$` `⌃⌘M`**, and **Wrap in `\begin{...}...\end{...}` `⌃⌘E`**).
+  - Added smart `{}` / `[]` / `()` / `$$` delimiter auto-pairing (wrapping selections, respecting `\{` / `\$` escapes, stepping over closing delimiters, and deleting empty `{|}` pairs on Backspace), bounded O(1) matching brace/bracket highlighting, a **Go to Line (`⌘L`)** popover on the clickable `Ln X` pill, and **`File → Open Recent`**.
+- **Multi-Language Prose Spell Checker & `% !TEX spellcheck` Magic Directives**:
+  - Expanded `SpellCheckLanguage` and `LaTeXSpellCheckService` (keeping **English (UK)** `en_GB` as default) to support **English (UK)** (`en_GB`), **English (US)** (`en_US`), **English (Australia)** (`en_AU`), **English (Canada)** (`en_CA`), **German** (`de_DE`), **French** (`fr_FR`), and **Spanish** (`es_ES`), with symmetrical US↔UK dialect orthography detection (`color`/`analyze` vs. `colour`/`analyse`) and leading `% !TEX spellcheck = <lang|off>` per-file magic directive overrides.
+- Bumped application version to `0.6.0` (Build `20`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.6.0-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.5.2] — 2026-12-20
 
 ### Improved

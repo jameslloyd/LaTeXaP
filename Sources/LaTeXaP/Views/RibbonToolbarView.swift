@@ -369,14 +369,22 @@ public struct RibbonToolbarView: View {
             }
 
             RibbonActionButton(
-                title: "Spelling (UK)",
+                title: "Comment %",
+                systemImage: "percent",
+                help: "Toggle % Line Comment on active line or selection (⌘/)"
+            ) {
+                viewModel.performEditorCommand(.toggleComment)
+            }
+
+            RibbonActionButton(
+                title: "Spelling (\(viewModel.effectiveSpellCheckLanguage.shortBadge))",
                 systemImage: "textformat.abc",
                 isActive: viewModel.editorBarMode == .spellCheck,
                 badgeText: (viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty)
                     ? "\(viewModel.spellingIssues.count)"
                     : nil,
                 badgeColor: .orange,
-                help: "Open \(viewModel.spellCheckLanguage.displayName) Spell Checker bar in the editor pane (⇧⌘;)"
+                help: "Open \(viewModel.effectiveSpellCheckLanguage.displayName) Spell Checker bar in the editor pane (⇧⌘;)"
             ) {
                 if viewModel.editorBarMode == .spellCheck {
                     viewModel.closeEditorBar()
@@ -678,23 +686,51 @@ public struct RibbonToolbarView: View {
 
         RibbonSectionGroup(title: "Proofing & Quality") {
             RibbonActionButton(
-                title: "Spellcheck (UK)",
+                title: "Spellcheck",
                 systemImage: "textformat.abc",
                 isActive: viewModel.proseSpellCheckEnabled,
                 badgeText: (viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty)
                     ? "\(viewModel.spellingIssues.count)"
                     : nil,
                 badgeColor: .orange,
-                help: "Toggle LaTeX-aware \(viewModel.spellCheckLanguage.displayName) prose spellcheck (⌥⌘;)"
+                help: "Toggle LaTeX-aware \(viewModel.effectiveSpellCheckLanguage.displayName) prose spellcheck (⌥⌘;)"
             ) {
                 viewModel.proseSpellCheckEnabled.toggle()
             }
+
+            Menu {
+                ForEach(SpellCheckLanguage.allCases) { lang in
+                    Button {
+                        viewModel.spellCheckLanguage = lang
+                    } label: {
+                        if viewModel.spellCheckLanguage == lang {
+                            Label(lang.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(lang.displayName)
+                        }
+                    }
+                }
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 14, weight: .medium))
+                        .frame(height: 18)
+                    Text(viewModel.effectiveSpellCheckLanguage.shortBadge)
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Choose Spellcheck Dictionary Language (currently \(viewModel.effectiveSpellCheckLanguage.displayName))")
 
             RibbonActionButton(
                 title: "Spelling Bar",
                 systemImage: "character.book.closed",
                 isActive: viewModel.editorBarMode == .spellCheck,
-                help: "Inspect \(viewModel.spellCheckLanguage.displayName) spelling suggestions & manage custom dictionary (⇧⌘;)"
+                help: "Inspect \(viewModel.effectiveSpellCheckLanguage.displayName) spelling suggestions & manage custom dictionary (⇧⌘;)"
             ) {
                 if viewModel.editorBarMode == .spellCheck {
                     viewModel.closeEditorBar()
@@ -845,6 +881,16 @@ public struct RibbonToolbarView: View {
                 withAnimation(.easeInOut(duration: 0.15)) {
                     viewModel.showConsoleDrawer.toggle()
                 }
+            }
+
+            RibbonActionButton(
+                title: "Files",
+                systemImage: "folder",
+                isActive: viewModel.showSidebar && viewModel.selectedSidebarTab == SidebarTab.files.rawValue,
+                help: "Open Project Files & Subfiles Explorer in sidebar"
+            ) {
+                viewModel.showSidebar = true
+                viewModel.selectedSidebarTab = SidebarTab.files.rawValue
             }
 
             RibbonActionButton(

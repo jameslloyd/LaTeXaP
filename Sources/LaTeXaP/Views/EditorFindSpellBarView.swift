@@ -50,9 +50,10 @@ public struct EditorFindSpellBarView: View {
     // MARK: - Find & Replace UI
 
     private func findAndReplaceContent(showReplace: Bool) -> some View {
-        let bufferName = viewModel.activeEditorTarget == .bib
-            ? (viewModel.activeProject?.bibFile ?? "references.bib")
-            : (viewModel.currentFileURL?.lastPathComponent ?? "Untitled.tex")
+        let bufferName = viewModel.activeEditorTarget.tabTitle(
+            mainTexName: viewModel.mainTexFileName,
+            mainBibName: viewModel.mainBibFileName
+        )
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -184,7 +185,7 @@ public struct EditorFindSpellBarView: View {
                     HStack(spacing: 3) {
                         Image(systemName: "textformat.abc")
                             .font(.system(size: 10.5))
-                        Text(viewModel.spellCheckLanguage.shortBadge)
+                        Text(viewModel.effectiveSpellCheckLanguage.shortBadge)
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     }
                     .padding(.horizontal, 6)
@@ -193,7 +194,7 @@ public struct EditorFindSpellBarView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
                 .buttonStyle(.plain)
-                .help("Switch to \(viewModel.spellCheckLanguage.displayName) Spell Checker (⇧⌘;)")
+                .help("Switch to \(viewModel.effectiveSpellCheckLanguage.displayName) Spell Checker (⇧⌘;)")
 
                 closeButton
             }
@@ -362,8 +363,23 @@ public struct EditorFindSpellBarView: View {
                 }
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 128)
-                .help("Active spell check dictionary (UK English implemented first)")
+                .frame(width: 158)
+                .help("Active spell check dictionary (or add '% !TEX spellcheck = en_US' at top of file)")
+
+                if let magic = viewModel.magicSpellCheckDirective {
+                    Text(
+                        magic == .disabled
+                            ? "% !TEX: Off"
+                            : "% !TEX: \(viewModel.effectiveSpellCheckLanguage.shortBadge)"
+                    )
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.teal.opacity(0.16))
+                    .foregroundStyle(.teal)
+                    .clipShape(Capsule())
+                    .help("Overridden for this file by leading '% !TEX spellcheck = ...' directive")
+                }
 
                 Toggle("Live Check", isOn: $viewModel.proseSpellCheckEnabled)
                     .toggleStyle(.switch)

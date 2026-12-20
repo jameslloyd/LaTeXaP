@@ -182,15 +182,19 @@ public final class DocumentViewModel: ObservableObject {
         }
         didSet {
             if activeEditorTarget != oldValue {
-                if activeEditorTarget != .tex {
+                if !activeEditorTarget.isProseTeXDocument {
                     autoForwardSyncTask?.cancel()
                 }
                 if editorBarMode == .find || editorBarMode == .findAndReplace {
                     recomputeFindMatches(preserveActiveLocation: false)
                 }
+                refreshSpellingIssues()
             }
         }
     }
+    @Published public var openBufferTabs: [EditorBufferTarget] = [.tex, .bib]
+    @Published public var projectSubfileBuffers: [String: String] = [:]
+    @Published public var projectFiles: [ProjectFileItem] = []
     @Published public var showBibEntryEditorSheet: Bool = false
     @Published public var editingBibEntry: BibEntry? = nil
 
@@ -261,10 +265,19 @@ public final class DocumentViewModel: ObservableObject {
             refreshSpellingIssues()
         }
     }
+    @Published public private(set) var magicSpellCheckDirective: LaTeXSpellCheckService.MagicSpellCheckDirective? = nil
     @Published public var spellingIssues: [SpellingIssue] = []
     @Published public var activeSpellingIssueIndex: Int? = nil
     @Published public private(set) var learnedSpellingWords: Set<String> = []
     @Published public var pendingEditorInsertion: EditorInsertionRequest?
+    @Published public var pendingEditorCommand: EditorCommandRequest? = nil
+    @Published public var autoPairDelimitersEnabled: Bool = true {
+        didSet {
+            userDefaults.set(autoPairDelimitersEnabled, forKey: Self.autoPairDelimitersKey)
+        }
+    }
+    @Published public var showGoToLinePopover: Bool = false
+    @Published public private(set) var recentDocumentPaths: [String] = []
     @Published public var showFigureAssistantSheet: Bool = false
     @Published public var pendingDroppedFigureURL: URL?
 
@@ -357,6 +370,8 @@ public final class DocumentViewModel: ObservableObject {
     private static let localLLMBackendPreferenceKey = "LaTeXaP.localLLMBackendPreference"
     private static let selectedGGUFModelPresetKey = "LaTeXaP.selectedGGUFModelPreset"
     private static let selectedOllamaModelKey = "LaTeXaP.selectedOllamaModel"
+    private static let autoPairDelimitersKey = "LaTeXaP.autoPairDelimitersEnabled"
+    private static let recentDocumentPathsKey = "LaTeXaP.recentDocumentPaths"
 
     private let tectonicService = TectonicService()
     private let fontLibraryService: FontLibraryService
@@ -390,6 +405,7 @@ public final class DocumentViewModel: ObservableObject {
     private var ignoredSpellingWords: Set<String> = []
     private var lastSavedSourceText: String = ""
     private var lastSavedBibContent: String = ""
+    private var lastSavedSubfileBuffers: [String: String] = [:]
     private var lastCompiledSourceText: String?
     private var lastCompiledBibContent: String?
     private var lastCompiledDraftMode: Bool = false
@@ -488,6 +504,12 @@ public final class DocumentViewModel: ObservableObject {
         if let storedOllama = userDefaults.string(forKey: Self.selectedOllamaModelKey) {
             self.selectedOllamaModel = storedOllama
         }
+        if userDefaults.object(forKey: Self.autoPairDelimitersKey) != nil {
+            self.autoPairDelimitersEnabled = userDefaults.bool(forKey: Self.autoPairDelimitersKey)
+        }
+        if let storedRecents = userDefaults.stringArray(forKey: Self.recentDocumentPathsKey) {
+            self.recentDocumentPaths = storedRecents.filter { FileManager.default.fileExists(atPath: $0) }
+        }
 
         if let repoData = userDefaults.data(forKey: Self.connectedGitHubReposKey),
            let decodedRepos = try? JSONDecoder().decode([GitHubRepoConnection].self, from: repoData) {
@@ -504,6 +526,7 @@ public final class DocumentViewModel: ObservableObject {
         }
 
         self.customFonts = fontLibraryService.registerAllStoredFonts()
+        refreshProjectFileTree()
         refreshDerivedMetadata()
         if compileOnInit {
             if let repoToRestore = activeRepo {
@@ -676,13 +699,21 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     private func syncLightweightMetadataSynchronously() {
-        let newOutline = OutlineParser.parse(source: sourceText)
+        let subfilesMap = Self.resolvedTeXSubfilesMap(
+            docDir: currentFileURL?.deletingLastPathComponent(),
+            inMemoryBuffers: projectSubfileBuffers,
+            mainSource: sourceText
+        )
+        let newOutline = OutlineParser.parseProject(mainSource: sourceText, subfiles: subfilesMap)
         if outlineItems != newOutline { outlineItems = newOutline }
 
         let newBibs = BibliographyService.extractEntries(fromSource: sourceText, bibFileContent: managedBibContent)
         if bibEntries != newBibs { bibEntries = newBibs }
 
-        let newLabels = BibliographyService.extractLabels(from: sourceText)
+        let combinedLabelSource = subfilesMap.isEmpty
+            ? sourceText
+            : ([sourceText] + subfilesMap.keys.sorted().compactMap { subfilesMap[$0] }).joined(separator: "\n")
+        let newLabels = BibliographyService.extractLabels(from: combinedLabelSource)
         if documentLabels != newLabels { documentLabels = newLabels }
 
         let newBlind = sourceText.contains("\\linenumbers")
@@ -703,6 +734,9 @@ public final class DocumentViewModel: ObservableObject {
         } else {
             let sourceSnapshot = sourceText
             let bibContentSnapshot = managedBibContent
+            let subfileBuffersSnapshot = projectSubfileBuffers
+            let activeTargetSnapshot = activeEditorTarget
+            let spellSourceSnapshot = activeSpellCheckProseSource
             let cursorLineSnapshot = cursorLine
             let compilerDiagsSnapshot = lastCompilerDiagnostics
             let pageCountSnapshot = lastRenderedPageCount
@@ -719,30 +753,38 @@ public final class DocumentViewModel: ObservableObject {
                 guard !Task.isCancelled else { return }
 
                 let computed = await Task.detached(priority: .utility) {
-                    let outline = OutlineParser.parse(source: sourceSnapshot)
+                    let subfilesMap = DocumentViewModel.resolvedTeXSubfilesMap(
+                        docDir: docDirSnapshot,
+                        inMemoryBuffers: subfileBuffersSnapshot,
+                        mainSource: sourceSnapshot
+                    )
+                    let outline = OutlineParser.parseProject(mainSource: sourceSnapshot, subfiles: subfilesMap)
                     let bibs = BibliographyService.extractEntries(fromSource: sourceSnapshot, bibFileContent: bibContentSnapshot)
-                    let labels = BibliographyService.extractLabels(from: sourceSnapshot)
+                    let combinedLabelSource = subfilesMap.isEmpty
+                        ? sourceSnapshot
+                        : ([sourceSnapshot] + subfilesMap.keys.sorted().compactMap { subfilesMap[$0] }).joined(separator: "\n")
+                    let labels = BibliographyService.extractLabels(from: combinedLabelSource)
                     let blind = sourceSnapshot.contains("\\linenumbers")
                     let doubleSpaced = sourceSnapshot.contains("\\doublespacing")
                     let emphAlias = DocumentViewModel.containsEmphToTextitAlias(in: sourceSnapshot)
 
-                    let docStats = Expl3Linter.computeStatistics(source: sourceSnapshot)
+                    let docStats = Expl3Linter.computeStatistics(source: combinedLabelSource)
                     let lintWarnings = Expl3Linter.lint(source: sourceSnapshot)
                     let combinedDiags = compilerDiagsSnapshot + lintWarnings
                     let demystified = ContextSuggestionsEngine.demystify(diagnostics: combinedDiags, source: sourceSnapshot)
                     let ctxRaw = ContextSuggestionsEngine.analyze(
-                        source: sourceSnapshot,
+                        source: activeTargetSnapshot.isTeXLikeSource ? spellSourceSnapshot : sourceSnapshot,
                         cursorLine: cursorLineSnapshot,
                         diagnostics: combinedDiags
                     )
                     let ctxSnapshot = ContextAnalysisSnapshot(contextBadge: ctxRaw.contextBadge, items: ctxRaw.items)
                     let acadStats = Expl3Linter.computeAcademicStatistics(
-                        source: sourceSnapshot,
+                        source: combinedLabelSource,
                         bibEntries: bibs,
                         pageCount: pageCountSnapshot
                     )
                     let preflight = AcademicPreflightService.analyze(
-                        source: sourceSnapshot,
+                        source: combinedLabelSource,
                         bibEntries: bibs,
                         diagnostics: combinedDiags,
                         documentDirectory: docDirSnapshot,
@@ -751,10 +793,20 @@ public final class DocumentViewModel: ObservableObject {
                         rubricTargets: rubricSnapshot,
                         precomputedLabels: labels
                     )
-                    let spelling: [SpellingIssue] = spellEnabledSnapshot
+                    let magic = LaTeXSpellCheckService.detectMagicDirective(in: spellSourceSnapshot)
+                        ?? LaTeXSpellCheckService.detectMagicDirective(in: sourceSnapshot)
+                    let resolvedLang: SpellCheckLanguage = {
+                        if case .language(let overrideLang) = magic {
+                            return overrideLang
+                        }
+                        return spellLangSnapshot
+                    }()
+                    let magicDisabled = (magic == .disabled)
+                    let shouldScanSpelling = spellEnabledSnapshot && !magicDisabled && activeTargetSnapshot.isProseTeXDocument
+                    let spelling: [SpellingIssue] = shouldScanSpelling
                         ? LaTeXSpellCheckService.scan(
-                            source: sourceSnapshot,
-                            language: spellLangSnapshot,
+                            source: spellSourceSnapshot,
+                            language: resolvedLang,
                             ignoredWords: ignoredSnapshot,
                             learnedWords: learnedSnapshot
                         )
@@ -763,14 +815,15 @@ public final class DocumentViewModel: ObservableObject {
                     return (
                         outline, bibs, labels, blind, doubleSpaced, emphAlias,
                         docStats, lintWarnings, combinedDiags, demystified,
-                        ctxSnapshot, acadStats, preflight, spelling
+                        ctxSnapshot, acadStats, preflight, spelling, magic
                     )
                 }.value
 
                 guard !Task.isCancelled,
                       let self,
                       self.sourceText == sourceSnapshot,
-                      self.managedBibContent == bibContentSnapshot else {
+                      self.managedBibContent == bibContentSnapshot,
+                      self.activeEditorTarget == activeTargetSnapshot else {
                     return
                 }
                 if self.outlineItems != computed.0 { self.outlineItems = computed.0 }
@@ -786,6 +839,7 @@ public final class DocumentViewModel: ObservableObject {
                 if self.contextAnalysis != computed.10 { self.contextAnalysis = computed.10 }
                 if self.academicStats != computed.11 { self.academicStats = computed.11 }
                 if self.preflightReport != computed.12 { self.preflightReport = computed.12 }
+                if self.magicSpellCheckDirective != computed.14 { self.magicSpellCheckDirective = computed.14 }
                 if self.proseSpellCheckEnabled {
                     if self.spellingIssues != computed.13 {
                         self.spellingIssues = computed.13
@@ -845,15 +899,49 @@ public final class DocumentViewModel: ObservableObject {
         return false
     }
 
+    public var effectiveSpellCheckLanguage: SpellCheckLanguage {
+        if case .language(let overrideLang) = magicSpellCheckDirective {
+            return overrideLang
+        }
+        return spellCheckLanguage
+    }
+
+    public var isSpellCheckOverriddenByMagicComment: Bool {
+        magicSpellCheckDirective != nil
+    }
+
+    private var activeSpellCheckBufferTarget: EditorBufferTarget {
+        activeEditorTarget.isProseTeXDocument ? activeEditorTarget : .tex
+    }
+
+    private var activeSpellCheckProseSource: String {
+        switch activeSpellCheckBufferTarget {
+        case .tex:
+            return sourceText
+        case .bib:
+            return sourceText
+        case .projectFile(let rel):
+            return projectSubfileBuffers[rel] ?? sourceText
+        }
+    }
+
     public func refreshSpellingIssues() {
-        guard proseSpellCheckEnabled else {
+        let targetSource = activeSpellCheckProseSource
+        let detectedMagic = LaTeXSpellCheckService.detectMagicDirective(in: targetSource)
+            ?? LaTeXSpellCheckService.detectMagicDirective(in: sourceText)
+        if magicSpellCheckDirective != detectedMagic {
+            magicSpellCheckDirective = detectedMagic
+        }
+        guard proseSpellCheckEnabled,
+              detectedMagic != .disabled,
+              activeEditorTarget.isProseTeXDocument else {
             spellingIssues = []
             activeSpellingIssueIndex = nil
             return
         }
         spellingIssues = LaTeXSpellCheckService.scan(
-            source: sourceText,
-            language: spellCheckLanguage,
+            source: targetSource,
+            language: effectiveSpellCheckLanguage,
             ignoredWords: ignoredSpellingWords,
             learnedWords: learnedSpellingWords
         )
@@ -897,7 +985,15 @@ public final class DocumentViewModel: ObservableObject {
         var additionalTextFiles: [String: String] = [:]
         let trimmedBib = bibSnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedBib.isEmpty {
-            additionalTextFiles["references.bib"] = trimmedBib + "\n"
+            additionalTextFiles[mainBibFileName] = trimmedBib + "\n"
+            if mainBibFileName != "references.bib" {
+                additionalTextFiles["references.bib"] = trimmedBib + "\n"
+            }
+        }
+        for (relPath, subContent) in projectSubfileBuffers {
+            if let validRel = TectonicService.validatedRelativeTextFilePath(relPath) {
+                additionalTextFiles[validRel] = subContent
+            }
         }
 
         var assetDirs: [URL] = [tempFiguresDirectory]
@@ -1005,7 +1101,12 @@ public final class DocumentViewModel: ObservableObject {
 
     public func triggerForwardSync() {
         guard let sync = resolvedSyncTeXData() else { return }
-        if let box = sync.forwardSearch(line: cursorLine) {
+        let targetRelFile = activeEditorTarget.isProseTeXDocument ? activeEditorTarget.relativeSubfilePath : nil
+        if let box = sync.forwardSearch(
+            relativeFile: targetRelFile,
+            line: cursorLine,
+            mainFileLeaf: mainTexFileName
+        ) {
             forwardSyncBox = box
         }
     }
@@ -1017,10 +1118,10 @@ public final class DocumentViewModel: ObservableObject {
             return
         }
         suppressedAutoForwardSyncLine = nil
-        guard autoSyncPDFToCursorEnabled, activeEditorTarget == .tex else { return }
+        guard autoSyncPDFToCursorEnabled, activeEditorTarget.isProseTeXDocument else { return }
         autoForwardSyncTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000) // 120ms debounce keeps rapid arrow-key navigation smooth
-            guard !Task.isCancelled, let self, self.autoSyncPDFToCursorEnabled, self.activeEditorTarget == .tex else {
+            guard !Task.isCancelled, let self, self.autoSyncPDFToCursorEnabled, self.activeEditorTarget.isProseTeXDocument else {
                 return
             }
             self.triggerForwardSync()
@@ -1029,11 +1130,36 @@ public final class DocumentViewModel: ObservableObject {
 
     public func handleBackwardSync(page: Int, xPt: Double, yTopPt: Double) {
         guard let sync = resolvedSyncTeXData() else { return }
-        if let line = sync.backwardSearch(page: page, xPt: xPt, yTopPt: yTopPt) {
-            autoForwardSyncTask?.cancel()
-            suppressedAutoForwardSyncLine = (line == cursorLine) ? nil : line
-            jumpToLineRequest = line
+        guard let hit = sync.backwardSearchHit(page: page, xPt: xPt, yTopPt: yTopPt) else { return }
+
+        var knownPaths = Set(projectFiles.filter(\.isEditableText).map(\.relativePath))
+        for key in projectSubfileBuffers.keys {
+            knownPaths.insert(key)
         }
+        for included in OutlineParser.extractIncludedSubfilePaths(in: sourceText) {
+            knownPaths.insert(included)
+        }
+
+        let matchedSubfile = SyncTeXData.resolveProjectSubfileRelativePath(
+            fromSyncTeXInputPath: hit.inputPath,
+            mainFileLeaf: mainTexFileName,
+            knownProjectRelativePaths: knownPaths
+        )
+
+        autoForwardSyncTask?.cancel()
+        if let subfile = matchedSubfile {
+            let targetTab = EditorBufferTarget.projectFile(relativePath: subfile)
+            let switchingTab = (activeEditorTarget != targetTab)
+            if openProjectSubfile(subfile, jumpToLine: nil) {
+                suppressedAutoForwardSyncLine = (!switchingTab && hit.line == cursorLine) ? nil : hit.line
+                jumpToLineRequest = hit.line
+                return
+            }
+        } else if activeEditorTarget != .tex {
+            activeEditorTarget = .tex
+        }
+        suppressedAutoForwardSyncLine = (hit.line == cursorLine) ? nil : hit.line
+        jumpToLineRequest = hit.line
     }
 
     public func zoomInPDF() {
@@ -1059,11 +1185,16 @@ public final class DocumentViewModel: ObservableObject {
     public func loadTemplate(_ template: LaTeXTemplate) {
         currentFileURL = nil
         activeProject = nil
+        openBufferTabs = [.tex, .bib]
+        projectSubfileBuffers = [:]
+        lastSavedSubfileBuffers = [:]
+        activeEditorTarget = .tex
         managedBibContent = ""
         bibSearchResults = []
         bibLookupError = nil
         lastExportedZipURL = nil
         sourceText = template.content
+        refreshProjectFileTree()
         syncLightweightMetadataSynchronously()
         markSavedStateClean()
         Task {
@@ -1262,6 +1393,10 @@ public final class DocumentViewModel: ObservableObject {
         }
         currentFileURL = url
         activeProject = nil
+        openBufferTabs = [.tex, .bib]
+        projectSubfileBuffers = [:]
+        lastSavedSubfileBuffers = [:]
+        activeEditorTarget = .tex
         bibSearchResults = []
         bibLookupError = nil
         lastExportedZipURL = nil
@@ -1274,6 +1409,8 @@ public final class DocumentViewModel: ObservableObject {
             managedBibContent = ""
         }
         sourceText = loaded
+        recordRecentDocument(url)
+        refreshProjectFileTree()
         syncLightweightMetadataSynchronously()
         markSavedStateClean()
         return true
@@ -1298,6 +1435,9 @@ public final class DocumentViewModel: ObservableObject {
     func persistDocumentAndAssets(to texURL: URL, bibURL explicitBibURL: URL? = nil) {
         guard texURL.isFileURL, !Self.isSymbolicLinkPath(texURL) else { return }
         try? sourceText.write(to: texURL, atomically: true, encoding: .utf8)
+        if activeProject == nil {
+            recordRecentDocument(texURL)
+        }
         let docDir = texURL.deletingLastPathComponent()
         let fm = FileManager.default
 
@@ -1311,6 +1451,32 @@ public final class DocumentViewModel: ObservableObject {
                 try? "".write(to: bibDest, atomically: true, encoding: .utf8)
             }
         }
+
+        // Persist any open/modified project subfile buffers safely inside docDir
+        if !projectSubfileBuffers.isEmpty {
+            let resolvedDocRoot = docDir.standardizedFileURL.resolvingSymlinksInPath().path
+            let docRootPrefix = resolvedDocRoot.hasSuffix("/") ? resolvedDocRoot : resolvedDocRoot + "/"
+            for (relPath, subContent) in projectSubfileBuffers {
+                guard let validRel = TectonicService.validatedRelativeTextFilePath(relPath),
+                      !Self.hasSymlinkAlongRelativePath(validRel, baseDir: docDir) else {
+                    continue
+                }
+                let subURL = docDir.appendingPathComponent(validRel).standardizedFileURL
+                let subParent = subURL.deletingLastPathComponent()
+                if !fm.fileExists(atPath: subParent.path) {
+                    try? fm.createDirectory(at: subParent, withIntermediateDirectories: true)
+                }
+                guard !Self.isSymbolicLinkPath(subParent), !Self.isSymbolicLinkPath(subURL) else {
+                    continue
+                }
+                let resolvedParent = subParent.resolvingSymlinksInPath().path
+                guard resolvedParent == resolvedDocRoot || resolvedParent.hasPrefix(docRootPrefix) else {
+                    continue
+                }
+                try? subContent.write(to: subURL, atomically: true, encoding: .utf8)
+            }
+        }
+        refreshProjectFileTree()
 
         // Migrate any TempFigures assets referenced in sourceText to <docDir>/figures/
         let figureRefs = AcademicPreflightService.extractFigurePaths(from: sourceText)
@@ -1967,14 +2133,488 @@ public final class DocumentViewModel: ObservableObject {
     // MARK: - Editor Find & Replace + UK English Spell Checker Actions
 
     public var activeEditorBufferText: String {
-        get { activeEditorTarget == .bib ? managedBibContent : sourceText }
-        set {
-            if activeEditorTarget == .bib {
-                managedBibContent = newValue
-            } else {
-                sourceText = newValue
+        get {
+            switch activeEditorTarget {
+            case .tex:
+                return sourceText
+            case .bib:
+                return managedBibContent
+            case .projectFile(let rel):
+                return projectSubfileBuffers[rel] ?? ""
             }
         }
+        set {
+            switch activeEditorTarget {
+            case .tex:
+                sourceText = newValue
+            case .bib:
+                managedBibContent = newValue
+            case .projectFile(let rel):
+                if projectSubfileBuffers[rel] != newValue {
+                    projectSubfileBuffers[rel] = newValue
+                    refreshDirtyFlag()
+                    refreshDerivedMetadata(immediateHeavyAnalysis: false)
+                    if !findQuery.isEmpty, (editorBarMode == .find || editorBarMode == .findAndReplace) {
+                        scheduleDebouncedFindMatchesRecompute()
+                    }
+                    if autoCompileEnabled, !isInGitConflictState {
+                        scheduleDebouncedCompilation()
+                    }
+                }
+            }
+        }
+    }
+
+    public var mainTexFileName: String {
+        activeProject?.mainTexFile ?? currentFileURL?.lastPathComponent ?? "main.tex"
+    }
+
+    public var mainBibFileName: String {
+        activeProject?.bibFile ?? "references.bib"
+    }
+
+    public func isBufferDirty(_ target: EditorBufferTarget) -> Bool {
+        switch target {
+        case .tex:
+            return sourceText != lastSavedSourceText
+        case .bib:
+            return managedBibContent != lastSavedBibContent
+        case .projectFile(let rel):
+            let current = projectSubfileBuffers[rel] ?? ""
+            let saved = lastSavedSubfileBuffers[rel] ?? ""
+            return current != saved
+        }
+    }
+
+    public nonisolated static func resolvedTeXSubfilesMap(
+        docDir: URL?,
+        inMemoryBuffers: [String: String],
+        mainSource: String
+    ) -> [String: String] {
+        var result: [String: String] = [:]
+        for (rel, content) in inMemoryBuffers where (rel as NSString).pathExtension.lowercased() == "tex" {
+            result[rel] = content
+        }
+        guard let docDir, docDir.isFileURL else { return result }
+        let resolvedRoot = docDir.standardizedFileURL.resolvingSymlinksInPath().path
+        let rootPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+
+        for relPath in OutlineParser.extractIncludedSubfilePaths(in: mainSource) where result[relPath] == nil {
+            guard let validRel = TectonicService.validatedRelativeTextFilePath(relPath, allowedExtensions: ["tex", "ltx"]),
+                  !hasSymlinkAlongRelativePath(validRel, baseDir: docDir) else {
+                continue
+            }
+            let candidate = docDir.appendingPathComponent(validRel).standardizedFileURL
+            guard !isSymbolicLinkPath(candidate),
+                  candidate.resolvingSymlinksInPath().path.hasPrefix(rootPrefix),
+                  let text = try? String(contentsOf: candidate, encoding: .utf8) else {
+                continue
+            }
+            result[validRel] = text
+        }
+        return result
+    }
+
+    public func refreshProjectFileTree() {
+        let mainLeaf = mainTexFileName
+        let bibLeaf = mainBibFileName
+        var itemsByRel: [String: ProjectFileItem] = [:]
+
+        itemsByRel[mainLeaf] = ProjectFileItem(
+            name: mainLeaf,
+            relativePath: mainLeaf,
+            folderPath: "",
+            kind: .mainTex,
+            byteSize: Int64(sourceText.utf8.count)
+        )
+        itemsByRel[bibLeaf] = ProjectFileItem(
+            name: bibLeaf,
+            relativePath: bibLeaf,
+            folderPath: "",
+            kind: .bibliography,
+            byteSize: Int64(managedBibContent.utf8.count)
+        )
+
+        for (rel, content) in projectSubfileBuffers {
+            guard rel != mainLeaf, rel != bibLeaf else { continue }
+            let leaf = (rel as NSString).lastPathComponent
+            let folder = (rel as NSString).deletingLastPathComponent
+            let ext = (rel as NSString).pathExtension.lowercased()
+            let kind: ProjectFileKind
+            if ext == "bib" {
+                kind = .bibliography
+            } else if ["sty", "cls", "bst", "cfg", "def", "clo"].contains(ext) {
+                kind = .styleOrClass
+            } else {
+                kind = .subTex
+            }
+            itemsByRel[rel] = ProjectFileItem(
+                name: leaf,
+                relativePath: rel,
+                folderPath: folder == "." ? "" : folder,
+                kind: kind,
+                byteSize: Int64(content.utf8.count)
+            )
+        }
+
+        if let docDir = currentFileURL?.deletingLastPathComponent(),
+           docDir.isFileURL,
+           !Self.isSymbolicLinkPath(docDir) {
+            let fm = FileManager.default
+            let resolvedRoot = docDir.standardizedFileURL.resolvingSymlinksInPath().path
+            let rootPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+            let editableExts: Set<String> = ["tex", "ltx", "bib", "sty", "cls", "tikz", "def", "clo", "bst", "cfg"]
+            let figureExts: Set<String> = ["png", "jpg", "jpeg", "pdf", "tiff", "tif", "eps", "svg"]
+            let mainPDFLeaf = ((mainLeaf as NSString).deletingPathExtension) + ".pdf"
+
+            if let enumerator = fm.enumerator(
+                at: docDir,
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) {
+                var scanned = 0
+                for case let fileURL as URL in enumerator {
+                    if scanned >= 250 { break }
+                    let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
+                    if vals?.isSymbolicLink == true {
+                        if vals?.isDirectory == true { enumerator.skipDescendants() }
+                        continue
+                    }
+                    let stdFile = fileURL.standardizedFileURL
+                    let resolvedPath = stdFile.resolvingSymlinksInPath().path
+                    guard resolvedPath.hasPrefix(rootPrefix) else {
+                        if vals?.isDirectory == true { enumerator.skipDescendants() }
+                        continue
+                    }
+                    let relPath = String(resolvedPath.dropFirst(rootPrefix.count))
+                    let depth = relPath.split(separator: "/").count
+                    if depth > 4 {
+                        if vals?.isDirectory == true { enumerator.skipDescendants() }
+                        continue
+                    }
+                    if vals?.isDirectory == true {
+                        let dirName = stdFile.lastPathComponent.lowercased()
+                        if ["build", ".build", "node_modules", "dist", "target", "projects"].contains(dirName) {
+                            enumerator.skipDescendants()
+                        }
+                        continue
+                    }
+                    guard vals?.isRegularFile == true else { continue }
+                    let leaf = stdFile.lastPathComponent
+                    if leaf == "project.json" || leaf == mainPDFLeaf || leaf.hasSuffix(".synctex.gz") {
+                        continue
+                    }
+                    let ext = stdFile.pathExtension.lowercased()
+                    guard editableExts.contains(ext) || figureExts.contains(ext) else { continue }
+
+                    scanned += 1
+                    let folder = (relPath as NSString).deletingLastPathComponent
+                    let cleanFolder = (folder == ".") ? "" : folder
+                    let size = Int64(vals?.fileSize ?? 0)
+
+                    if relPath == mainLeaf || relPath == bibLeaf {
+                        continue
+                    }
+                    let kind: ProjectFileKind
+                    if figureExts.contains(ext) {
+                        kind = .figure
+                    } else if ext == "bib" {
+                        kind = .bibliography
+                    } else if ["sty", "cls", "bst", "cfg", "def", "clo"].contains(ext) {
+                        kind = .styleOrClass
+                    } else {
+                        kind = .subTex
+                    }
+                    if itemsByRel[relPath] == nil {
+                        itemsByRel[relPath] = ProjectFileItem(
+                            name: leaf,
+                            relativePath: relPath,
+                            folderPath: cleanFolder,
+                            kind: kind,
+                            byteSize: size
+                        )
+                    }
+                }
+            }
+        }
+
+        let sorted = itemsByRel.values.sorted { a, b in
+            func rank(_ k: ProjectFileKind) -> Int {
+                switch k {
+                case .mainTex: return 0
+                case .bibliography: return 1
+                case .subTex: return 2
+                case .styleOrClass: return 3
+                case .figure: return 4
+                }
+            }
+            let ra = rank(a.kind)
+            let rb = rank(b.kind)
+            if ra != rb && (ra <= 1 || rb <= 1) {
+                return ra < rb
+            }
+            return a.relativePath.localizedStandardCompare(b.relativePath) == .orderedAscending
+        }
+        if projectFiles != sorted {
+            projectFiles = sorted
+        }
+    }
+
+    @discardableResult
+    public func openProjectSubfile(_ relativePath: String, jumpToLine: Int? = nil) -> Bool {
+        flushPendingEditorBuffer()
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == mainTexFileName {
+            activeEditorTarget = .tex
+            if let jumpToLine { jumpToLineRequest = jumpToLine }
+            return true
+        }
+        if trimmed == mainBibFileName {
+            activeEditorTarget = .bib
+            if let jumpToLine { jumpToLineRequest = jumpToLine }
+            return true
+        }
+
+        guard let validRel = TectonicService.validatedRelativeTextFilePath(trimmed) else {
+            return false
+        }
+
+        if projectSubfileBuffers[validRel] == nil {
+            guard let docDir = currentFileURL?.deletingLastPathComponent(),
+                  docDir.isFileURL,
+                  !Self.isSymbolicLinkPath(docDir),
+                  !Self.hasSymlinkAlongRelativePath(validRel, baseDir: docDir) else {
+                return false
+            }
+            let resolvedRoot = docDir.standardizedFileURL.resolvingSymlinksInPath().path
+            let rootPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+            let fileURL = docDir.appendingPathComponent(validRel).standardizedFileURL
+            guard !Self.isSymbolicLinkPath(fileURL),
+                  fileURL.resolvingSymlinksInPath().path.hasPrefix(rootPrefix),
+                  let content = try? String(contentsOf: fileURL, encoding: .utf8) else {
+                return false
+            }
+            projectSubfileBuffers[validRel] = content
+            lastSavedSubfileBuffers[validRel] = content
+        }
+
+        let target = EditorBufferTarget.projectFile(relativePath: validRel)
+        if !openBufferTabs.contains(target) {
+            openBufferTabs.append(target)
+        }
+        activeEditorTarget = target
+        if let jumpToLine {
+            jumpToLineRequest = jumpToLine
+        }
+        return true
+    }
+
+    @discardableResult
+    public func createNewProjectSubfile(
+        relativePath rawInput: String,
+        initialContent: String? = nil,
+        insertReferenceIntoMain: Bool = true
+    ) -> Bool {
+        flushPendingEditorBuffer()
+        var cleaned = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("./") || cleaned.hasPrefix("/") {
+            cleaned.removeFirst()
+        }
+        guard !cleaned.isEmpty else { return false }
+        if (cleaned as NSString).pathExtension.isEmpty {
+            cleaned += ".tex"
+        }
+        guard let validRel = TectonicService.validatedRelativeTextFilePath(cleaned),
+              validRel != mainTexFileName,
+              validRel != mainBibFileName else {
+            return false
+        }
+
+        let ext = (validRel as NSString).pathExtension.lowercased()
+        let stemTitle = ((validRel as NSString).lastPathComponent as NSString)
+            .deletingPathExtension
+            .replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+            .capitalized
+        let defaultBody: String = {
+            if let initialContent { return initialContent }
+            if ext == "sty" {
+                let pkgStem = ((validRel as NSString).deletingPathExtension)
+                return "\\ProvidesPackage{\(pkgStem)}[2026/12/20 Custom Package]\n\n% Add custom package macros here\n"
+            } else if ext == "cls" {
+                let clsStem = ((validRel as NSString).deletingPathExtension)
+                return "\\ProvidesClass{\(clsStem)}[2026/12/20 Custom Class]\n\\LoadClass{article}\n"
+            } else if ext == "bib" {
+                return "% Additional BibTeX database: \(validRel)\n"
+            } else {
+                return "% !TEX root = \(mainTexFileName)\n\\section{\(stemTitle.isEmpty ? "New Section" : stemTitle)}\n\nWrite section content here.\n"
+            }
+        }()
+
+        if let docDir = currentFileURL?.deletingLastPathComponent(),
+           docDir.isFileURL,
+           !Self.isSymbolicLinkPath(docDir) {
+            guard !Self.hasSymlinkAlongRelativePath(validRel, baseDir: docDir) else { return false }
+            let resolvedRoot = docDir.standardizedFileURL.resolvingSymlinksInPath().path
+            let rootPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+            let destURL = docDir.appendingPathComponent(validRel).standardizedFileURL
+            let parentDir = destURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            guard !Self.isSymbolicLinkPath(parentDir), !Self.isSymbolicLinkPath(destURL) else { return false }
+            let resolvedParent = parentDir.resolvingSymlinksInPath().path
+            guard resolvedParent == resolvedRoot || resolvedParent.hasPrefix(rootPrefix) else { return false }
+            if FileManager.default.fileExists(atPath: destURL.path) {
+                return openProjectSubfile(validRel)
+            }
+            do {
+                try defaultBody.write(to: destURL, atomically: true, encoding: .utf8)
+                lastSavedSubfileBuffers[validRel] = defaultBody
+            } catch {
+                return false
+            }
+        }
+
+        projectSubfileBuffers[validRel] = defaultBody
+        if currentFileURL == nil {
+            lastSavedSubfileBuffers[validRel] = nil
+        }
+
+        if insertReferenceIntoMain {
+            if ext == "tex" || ext == "ltx" {
+                let noExt = (validRel as NSString).deletingPathExtension
+                let inputStmt = "\\input{\(noExt)}"
+                if !sourceText.contains(inputStmt) && !sourceText.contains("\\input{\(validRel)}") {
+                    if let endDocRange = sourceText.range(of: "\\end{document}") {
+                        sourceText.replaceSubrange(endDocRange, with: "\(inputStmt)\n\n\\end{document}")
+                    } else {
+                        sourceText += "\n\(inputStmt)\n"
+                    }
+                }
+            } else if ext == "sty" {
+                let noExt = (validRel as NSString).deletingPathExtension
+                let pkgStmt = "\\usepackage{\(noExt)}"
+                if !sourceText.contains(pkgStmt) {
+                    var lines = sourceText.components(separatedBy: .newlines)
+                    if let docIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("\\documentclass") }) {
+                        lines.insert(pkgStmt, at: docIdx + 1)
+                        sourceText = lines.joined(separator: "\n")
+                    }
+                }
+            }
+        }
+
+        let target = EditorBufferTarget.projectFile(relativePath: validRel)
+        if !openBufferTabs.contains(target) {
+            openBufferTabs.append(target)
+        }
+        refreshProjectFileTree()
+        refreshDirtyFlag()
+        refreshDerivedMetadata()
+        activeEditorTarget = target
+        return true
+    }
+
+    @discardableResult
+    public func deleteProjectSubfile(_ relativePath: String) -> Bool {
+        flushPendingEditorBuffer()
+        guard let validRel = TectonicService.validatedRelativeTextFilePath(relativePath),
+              validRel != mainTexFileName,
+              validRel != mainBibFileName else {
+            return false
+        }
+        let target = EditorBufferTarget.projectFile(relativePath: validRel)
+        if activeEditorTarget == target {
+            activeEditorTarget = .tex
+        }
+        openBufferTabs.removeAll { $0 == target }
+        projectSubfileBuffers.removeValue(forKey: validRel)
+        lastSavedSubfileBuffers.removeValue(forKey: validRel)
+
+        if let docDir = currentFileURL?.deletingLastPathComponent(),
+           docDir.isFileURL,
+           !Self.isSymbolicLinkPath(docDir),
+           !Self.hasSymlinkAlongRelativePath(validRel, baseDir: docDir) {
+            let resolvedRoot = docDir.standardizedFileURL.resolvingSymlinksInPath().path
+            let rootPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+            let fileURL = docDir.appendingPathComponent(validRel).standardizedFileURL
+            if !Self.isSymbolicLinkPath(fileURL),
+               fileURL.resolvingSymlinksInPath().path.hasPrefix(rootPrefix),
+               FileManager.default.fileExists(atPath: fileURL.path) {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+        }
+        refreshProjectFileTree()
+        refreshDirtyFlag()
+        refreshDerivedMetadata()
+        return true
+    }
+
+    public func closeBufferTab(_ target: EditorBufferTarget) {
+        flushPendingEditorBuffer()
+        guard case .projectFile = target else { return }
+        if activeEditorTarget == target {
+            activeEditorTarget = .tex
+        }
+        openBufferTabs.removeAll { $0 == target }
+    }
+
+    public func jumpToOutlineItem(_ item: DocumentOutlineItem) {
+        flushPendingEditorBuffer()
+        if let rel = item.relativeFile, !rel.isEmpty {
+            _ = openProjectSubfile(rel, jumpToLine: item.line)
+        } else {
+            if activeEditorTarget != .tex {
+                activeEditorTarget = .tex
+            }
+            jumpToLineRequest = item.line
+        }
+    }
+
+    public func performEditorCommand(_ command: EditorTextCommand) {
+        flushPendingEditorBuffer()
+        pendingEditorCommand = EditorCommandRequest(command: command)
+    }
+
+    public func goToLine(_ line: Int) {
+        flushPendingEditorBuffer()
+        let clamped = max(1, line)
+        showGoToLinePopover = false
+        jumpToLineRequest = clamped
+    }
+
+    public func recordRecentDocument(_ url: URL) {
+        guard url.isFileURL else { return }
+        let stdPath = url.standardizedFileURL.path
+        guard !stdPath.isEmpty else { return }
+        var updated = recentDocumentPaths.filter { $0 != stdPath && FileManager.default.fileExists(atPath: $0) }
+        updated.insert(stdPath, at: 0)
+        if updated.count > 10 {
+            updated = Array(updated.prefix(10))
+        }
+        if recentDocumentPaths != updated {
+            recentDocumentPaths = updated
+            userDefaults.set(updated, forKey: Self.recentDocumentPathsKey)
+        }
+    }
+
+    @discardableResult
+    public func openRecentDocument(atPath path: String) -> Bool {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            recentDocumentPaths.removeAll { $0 == path }
+            userDefaults.set(recentDocumentPaths, forKey: Self.recentDocumentPathsKey)
+            return false
+        }
+        let ok = loadDocumentFromDisk(at: url)
+        if ok, autoCompileEnabled {
+            Task { await compileNow() }
+        }
+        return ok
+    }
+
+    public func clearRecentDocuments() {
+        recentDocumentPaths = []
+        userDefaults.removeObject(forKey: Self.recentDocumentPathsKey)
     }
 
     public var ignoredSpellingWordsList: [String] {
@@ -2000,7 +2640,9 @@ public final class DocumentViewModel: ObservableObject {
 
     public func openSpellCheckerBar() {
         flushPendingEditorBuffer()
-        activeEditorTarget = .tex
+        if !activeEditorTarget.isProseTeXDocument {
+            activeEditorTarget = .tex
+        }
         editorBarMode = .spellCheck
         if let idx = activeSpellingIssueIndex, idx >= 0, idx < spellingIssues.count {
             focusEditorRange(spellingIssues[idx].nsRange, showPulse: true)
@@ -2188,7 +2830,9 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     public func applySpellingSuggestion(_ issue: SpellingIssue, replacement: String) {
-        let nsSource = sourceText as NSString
+        let targetBuf = activeSpellCheckBufferTarget
+        let currentSource = activeSpellCheckProseSource
+        let nsSource = currentSource as NSString
         guard issue.nsRange.location != NSNotFound,
               issue.nsRange.location + issue.nsRange.length <= nsSource.length else {
             return
@@ -2200,12 +2844,22 @@ public final class DocumentViewModel: ObservableObject {
         }
         let newRange = NSRange(location: issue.nsRange.location, length: (replacement as NSString).length)
         pendingEditorReplacement = EditorReplacementRequest(
-            targetBuffer: .tex,
+            targetBuffer: targetBuf,
             items: [EditorReplacementItem(nsRange: issue.nsRange, replacementText: replacement)],
             selectAfterRange: newRange
         )
         currentEditorSelectionLocation = NSMaxRange(newRange)
-        sourceText = nsSource.replacingCharacters(in: issue.nsRange, with: replacement)
+        let updatedText = nsSource.replacingCharacters(in: issue.nsRange, with: replacement)
+        switch targetBuf {
+        case .tex, .bib:
+            sourceText = updatedText
+        case .projectFile(let rel):
+            projectSubfileBuffers[rel] = updatedText
+            refreshDirtyFlag()
+            if autoCompileEnabled, !isInGitConflictState {
+                scheduleDebouncedCompilation()
+            }
+        }
         refreshSpellingIssues()
         if editorBarMode == .spellCheck,
            let nextIdx = activeSpellingIssueIndex,
@@ -2217,23 +2871,35 @@ public final class DocumentViewModel: ObservableObject {
     @discardableResult
     public func replaceAllSpellingOccurrences(word: String, with replacement: String) -> Int {
         refreshSpellingIssues()
+        let targetBuf = activeSpellCheckBufferTarget
+        let currentSource = activeSpellCheckProseSource
         let matchingIssues = spellingIssues.filter { $0.word == word }
         guard !matchingIssues.isEmpty else { return 0 }
         let items = matchingIssues.map {
             EditorReplacementItem(nsRange: $0.nsRange, replacementText: replacement)
         }
-        let mutable = NSMutableString(string: sourceText)
+        let mutable = NSMutableString(string: currentSource)
         for item in items.reversed() {
             if item.nsRange.location >= 0, NSMaxRange(item.nsRange) <= mutable.length {
                 mutable.replaceCharacters(in: item.nsRange, with: item.replacementText)
             }
         }
         pendingEditorReplacement = EditorReplacementRequest(
-            targetBuffer: .tex,
+            targetBuffer: targetBuf,
             items: items,
             selectAfterRange: nil
         )
-        sourceText = mutable as String
+        let updatedText = mutable as String
+        switch targetBuf {
+        case .tex, .bib:
+            sourceText = updatedText
+        case .projectFile(let rel):
+            projectSubfileBuffers[rel] = updatedText
+            refreshDirtyFlag()
+            if autoCompileEnabled, !isInGitConflictState {
+                scheduleDebouncedCompilation()
+            }
+        }
         refreshSpellingIssues()
         return items.count
     }
@@ -2383,7 +3049,7 @@ public final class DocumentViewModel: ObservableObject {
 
     // MARK: - Private Asset Staging Helper
 
-    private static func isSymbolicLinkPath(_ url: URL) -> Bool {
+    private nonisolated static func isSymbolicLinkPath(_ url: URL) -> Bool {
         let std = url.standardizedFileURL
         if let vals = try? std.resourceValues(forKeys: [.isSymbolicLinkKey]), vals.isSymbolicLink == true {
             return true
@@ -2481,12 +3147,20 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     private func refreshDirtyFlag() {
-        let isDirty: Bool
+        var isDirty: Bool
         if sourceText.utf16.count != lastSavedSourceText.utf16.count ||
            managedBibContent.utf16.count != lastSavedBibContent.utf16.count {
             isDirty = true
         } else {
             isDirty = (sourceText != lastSavedSourceText) || (managedBibContent != lastSavedBibContent)
+        }
+        if !isDirty && !projectSubfileBuffers.isEmpty {
+            for (rel, current) in projectSubfileBuffers {
+                if lastSavedSubfileBuffers[rel] != current {
+                    isDirty = true
+                    break
+                }
+            }
         }
         if hasUnsavedBufferEdits != isDirty {
             hasUnsavedBufferEdits = isDirty
@@ -2496,6 +3170,7 @@ public final class DocumentViewModel: ObservableObject {
     private func markSavedStateClean() {
         lastSavedSourceText = sourceText
         lastSavedBibContent = managedBibContent
+        lastSavedSubfileBuffers = projectSubfileBuffers
         if hasUnsavedBufferEdits {
             hasUnsavedBufferEdits = false
         }
@@ -2798,7 +3473,7 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
-    private static func hasSymlinkAlongRelativePath(_ relativePath: String, baseDir: URL) -> Bool {
+    private nonisolated static func hasSymlinkAlongRelativePath(_ relativePath: String, baseDir: URL) -> Bool {
         var cursor = baseDir.standardizedFileURL
         for part in relativePath.split(separator: "/").map(String.init) {
             cursor = cursor.appendingPathComponent(part).standardizedFileURL
@@ -2863,6 +3538,10 @@ public final class DocumentViewModel: ObservableObject {
 
             activeProject = project
             currentFileURL = paths.mainURL
+            openBufferTabs = [.tex, .bib]
+            projectSubfileBuffers = [:]
+            lastSavedSubfileBuffers = [:]
+            activeEditorTarget = .tex
             bibSearchResults = []
             bibLookupError = nil
             lastExportedZipURL = nil
@@ -2871,6 +3550,7 @@ public final class DocumentViewModel: ObservableObject {
             }
             managedBibContent = loadedBib
             sourceText = loadedMain
+            refreshProjectFileTree()
             markSavedStateClean()
             userDefaults.set(project.id.uuidString, forKey: Self.activeGitHubProjectIDKey)
 

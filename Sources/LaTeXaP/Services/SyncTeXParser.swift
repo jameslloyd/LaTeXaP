@@ -32,26 +32,105 @@ public struct SyncTeXBox: Sendable, Equatable {
     }
 }
 
+public struct SyncTeXBackwardHit: Sendable, Equatable {
+    public let line: Int
+    public let inputID: Int
+    public let inputPath: String?
+
+    public init(line: Int, inputID: Int, inputPath: String?) {
+        self.line = line
+        self.inputID = inputID
+        self.inputPath = inputPath
+    }
+}
+
 public struct SyncTeXData: Sendable {
     private struct IndexedLineCandidate: Sendable {
         let box: SyncTeXBox
         let firstIndex: Int
     }
 
+    private struct LineLookupIndex: Sendable {
+        let firstPositiveWidthBoxByLine: [Int: SyncTeXBox]
+        let widestBoxByLine: [Int: IndexedLineCandidate]
+        let sortedLines: [Int]
+
+        func search(line: Int) -> SyncTeXBox? {
+            if let exactPositive = firstPositiveWidthBoxByLine[line] {
+                return exactPositive
+            }
+            if let exactAny = widestBoxByLine[line] {
+                return exactAny.box
+            }
+            guard !sortedLines.isEmpty else { return nil }
+
+            var low = 0
+            var high = sortedLines.count
+            while low < high {
+                let mid = (low + high) / 2
+                if sortedLines[mid] < line {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+
+            let lowerCand: (dist: Int, entry: IndexedLineCandidate)? = {
+                guard low > 0 else { return nil }
+                let l = sortedLines[low - 1]
+                guard let entry = widestBoxByLine[l] else { return nil }
+                return (abs(l - line), entry)
+            }()
+
+            let upperCand: (dist: Int, entry: IndexedLineCandidate)? = {
+                guard low < sortedLines.count else { return nil }
+                let u = sortedLines[low]
+                guard let entry = widestBoxByLine[u] else { return nil }
+                return (abs(u - line), entry)
+            }()
+
+            switch (lowerCand, upperCand) {
+            case let (a?, b?):
+                if a.dist != b.dist {
+                    return a.dist < b.dist ? a.entry.box : b.entry.box
+                }
+                if a.entry.box.widthPt != b.entry.box.widthPt {
+                    return a.entry.box.widthPt > b.entry.box.widthPt ? a.entry.box : b.entry.box
+                }
+                return a.entry.firstIndex <= b.entry.firstIndex ? a.entry.box : b.entry.box
+            case let (a?, nil):
+                return a.entry.box
+            case let (nil, b?):
+                return b.entry.box
+            case (nil, nil):
+                return nil
+            }
+        }
+    }
+
     public let inputs: [Int: String]
     public let boxes: [SyncTeXBox]
 
-    private let firstPositiveWidthBoxByLine: [Int: SyncTeXBox]
-    private let widestBoxByLine: [Int: IndexedLineCandidate]
-    private let sortedLines: [Int]
+    private let globalLineIndex: LineLookupIndex
+    private let lineIndexByInputID: [Int: LineLookupIndex]
+    private let normalizedInputPaths: [Int: String]
     private let boxesByPage: [Int: [SyncTeXBox]]
 
     public init(inputs: [Int: String] = [:], boxes: [SyncTeXBox] = []) {
         self.inputs = inputs
         self.boxes = boxes
 
+        var normInputs: [Int: String] = [:]
+        normInputs.reserveCapacity(inputs.count)
+        for (id, rawPath) in inputs {
+            normInputs[id] = Self.normalizeSyncTeXPath(rawPath)
+        }
+        self.normalizedInputPaths = normInputs
+
         var firstPosByLine: [Int: SyncTeXBox] = [:]
         var widestByLine: [Int: IndexedLineCandidate] = [:]
+        var perInputFirstPos: [Int: [Int: SyncTeXBox]] = [:]
+        var perInputWidest: [Int: [Int: IndexedLineCandidate]] = [:]
         var byPage: [Int: [SyncTeXBox]] = [:]
 
         let estimatedLines = min(boxes.count, 4_096)
@@ -59,8 +138,13 @@ public struct SyncTeXData: Sendable {
         widestByLine.reserveCapacity(estimatedLines)
 
         for (idx, box) in boxes.enumerated() {
-            if box.widthPt > 0, firstPosByLine[box.line] == nil {
-                firstPosByLine[box.line] = box
+            if box.widthPt > 0 {
+                if firstPosByLine[box.line] == nil {
+                    firstPosByLine[box.line] = box
+                }
+                if perInputFirstPos[box.inputID]?[box.line] == nil {
+                    perInputFirstPos[box.inputID, default: [:]][box.line] = box
+                }
             }
             if let existing = widestByLine[box.line] {
                 if box.widthPt > existing.box.widthPt {
@@ -69,80 +153,119 @@ public struct SyncTeXData: Sendable {
             } else {
                 widestByLine[box.line] = IndexedLineCandidate(box: box, firstIndex: idx)
             }
+
+            if let existingInFile = perInputWidest[box.inputID]?[box.line] {
+                if box.widthPt > existingInFile.box.widthPt {
+                    perInputWidest[box.inputID]?[box.line] = IndexedLineCandidate(box: box, firstIndex: idx)
+                }
+            } else {
+                perInputWidest[box.inputID, default: [:]][box.line] = IndexedLineCandidate(box: box, firstIndex: idx)
+            }
+
             if box.line > 0 {
                 byPage[box.page, default: []].append(box)
             }
         }
 
-        self.firstPositiveWidthBoxByLine = firstPosByLine
-        self.widestBoxByLine = widestByLine
-        self.sortedLines = widestByLine.keys.sorted()
+        self.globalLineIndex = LineLookupIndex(
+            firstPositiveWidthBoxByLine: firstPosByLine,
+            widestBoxByLine: widestByLine,
+            sortedLines: widestByLine.keys.sorted()
+        )
+
+        var builtPerInput: [Int: LineLookupIndex] = [:]
+        builtPerInput.reserveCapacity(perInputWidest.count)
+        for (inputID, widestMap) in perInputWidest {
+            builtPerInput[inputID] = LineLookupIndex(
+                firstPositiveWidthBoxByLine: perInputFirstPos[inputID] ?? [:],
+                widestBoxByLine: widestMap,
+                sortedLines: widestMap.keys.sorted()
+            )
+        }
+        self.lineIndexByInputID = builtPerInput
         self.boxesByPage = byPage
+    }
+
+    public static func normalizeSyncTeXPath(_ rawPath: String) -> String {
+        var cleaned = rawPath.replacingOccurrences(of: "\\", with: "/")
+        while cleaned.contains("/./") {
+            cleaned = cleaned.replacingOccurrences(of: "/./", with: "/")
+        }
+        while cleaned.contains("//") {
+            cleaned = cleaned.replacingOccurrences(of: "//", with: "/")
+        }
+        if cleaned.hasPrefix("./") {
+            cleaned.removeFirst(2)
+        }
+        return cleaned
+    }
+
+    /// Resolves the SyncTeX `inputID` corresponding to a project-relative `.tex` subfile (or `nil` for the root main document).
+    public func resolveInputID(forRelativeFile relativeFile: String?, mainFileLeaf: String = "main.tex") -> Int? {
+        guard !normalizedInputPaths.isEmpty else { return nil }
+
+        if let relativeFile, !relativeFile.isEmpty {
+            let normTarget = Self.normalizeSyncTeXPath(relativeFile)
+            let suffixWithSlash = "/" + normTarget
+            if let exactID = normalizedInputPaths.first(where: { _, path in
+                path == normTarget || path.hasSuffix(suffixWithSlash)
+            })?.key {
+                return exactID
+            }
+            let targetLeaf = (normTarget as NSString).lastPathComponent
+            let leafMatches = normalizedInputPaths.filter { _, path in
+                (path as NSString).lastPathComponent == targetLeaf
+            }
+            if leafMatches.count == 1 {
+                return leafMatches.first?.key
+            }
+            return nil
+        } else {
+            // Root main TeX file staged by Tectonic as `document.tex` or direct `mainFileLeaf`
+            let candidates = ["document.tex", mainFileLeaf]
+            for leaf in candidates {
+                let slashLeaf = "/" + leaf
+                if let matchID = normalizedInputPaths.sorted(by: { $0.key < $1.key }).first(where: { _, path in
+                    path == leaf || path.hasSuffix(slashLeaf)
+                })?.key {
+                    return matchID
+                }
+            }
+            return nil
+        }
+    }
+
+    /// O(1) exact / O(log L) nearest-line Forward Search scoped to an optional project-relative subfile (`nil` = root `.tex`).
+    public func forwardSearch(relativeFile: String?, line: Int, mainFileLeaf: String = "main.tex") -> SyncTeXBox? {
+        guard !boxes.isEmpty else { return nil }
+
+        if let relativeFile, !relativeFile.isEmpty {
+            guard let inputID = resolveInputID(forRelativeFile: relativeFile, mainFileLeaf: mainFileLeaf),
+                  let subIndex = lineIndexByInputID[inputID] else {
+                return nil
+            }
+            return subIndex.search(line: line)
+        }
+
+        if let mainID = resolveInputID(forRelativeFile: nil, mainFileLeaf: mainFileLeaf),
+           let mainIndex = lineIndexByInputID[mainID],
+           let hit = mainIndex.search(line: line) {
+            return hit
+        }
+        return globalLineIndex.search(line: line)
     }
 
     /// O(1) exact / O(log L) nearest-line Forward Search: given a 1-based source line, find the best matching PDF box.
     public func forwardSearch(line: Int) -> SyncTeXBox? {
         guard !boxes.isEmpty else { return nil }
-
-        // 1. O(1) exact line match with positive width
-        if let exactPositive = firstPositiveWidthBoxByLine[line] {
-            return exactPositive
-        }
-        // 2. O(1) exact line match with zero width
-        if let exactAny = widestBoxByLine[line] {
-            return exactAny.box
-        }
-
-        // 3. O(log L) binary search across unique source lines for closest line (breaking ties by widest box, then appearance order)
-        var low = 0
-        var high = sortedLines.count
-        while low < high {
-            let mid = (low + high) / 2
-            if sortedLines[mid] < line {
-                low = mid + 1
-            } else {
-                high = mid
-            }
-        }
-
-        let lowerCand: (dist: Int, entry: IndexedLineCandidate)? = {
-            guard low > 0 else { return nil }
-            let l = sortedLines[low - 1]
-            guard let entry = widestBoxByLine[l] else { return nil }
-            return (abs(l - line), entry)
-        }()
-
-        let upperCand: (dist: Int, entry: IndexedLineCandidate)? = {
-            guard low < sortedLines.count else { return nil }
-            let u = sortedLines[low]
-            guard let entry = widestBoxByLine[u] else { return nil }
-            return (abs(u - line), entry)
-        }()
-
-        switch (lowerCand, upperCand) {
-        case let (a?, b?):
-            if a.dist != b.dist {
-                return a.dist < b.dist ? a.entry.box : b.entry.box
-            }
-            if a.entry.box.widthPt != b.entry.box.widthPt {
-                return a.entry.box.widthPt > b.entry.box.widthPt ? a.entry.box : b.entry.box
-            }
-            return a.entry.firstIndex <= b.entry.firstIndex ? a.entry.box : b.entry.box
-        case let (a?, nil):
-            return a.entry.box
-        case let (nil, b?):
-            return b.entry.box
-        case (nil, nil):
-            return nil
-        }
+        return globalLineIndex.search(line: line)
     }
 
-    /// Page-partitioned Backward Search: given a 1-based page number and point in SyncTeX top-left coordinates (xPt, yTopPt),
-    /// find the closest source line without scanning boxes from other pages.
-    public func backwardSearch(page: Int, xPt: Double, yTopPt: Double) -> Int? {
+    /// Page-partitioned Backward Search returning both the source line and SyncTeX input file metadata.
+    public func backwardSearchHit(page: Int, xPt: Double, yTopPt: Double) -> SyncTeXBackwardHit? {
         guard let pageBoxes = boxesByPage[page], !pageBoxes.isEmpty else { return nil }
 
-        var bestLine: Int?
+        var bestBox: SyncTeXBox?
         var bestScore = Double.greatestFiniteMagnitude
 
         for box in pageBoxes {
@@ -165,10 +288,44 @@ public struct SyncTeXData: Sendable {
             let score = (dy * 4.0) * (dy * 4.0) + dx * dx
             if score < bestScore {
                 bestScore = score
-                bestLine = box.line
+                bestBox = box
             }
         }
-        return bestLine
+        guard let winner = bestBox else { return nil }
+        return SyncTeXBackwardHit(
+            line: winner.line,
+            inputID: winner.inputID,
+            inputPath: normalizedInputPaths[winner.inputID] ?? inputs[winner.inputID]
+        )
+    }
+
+    /// Page-partitioned Backward Search: given a 1-based page number and point in SyncTeX top-left coordinates (xPt, yTopPt),
+    /// find the closest source line without scanning boxes from other pages.
+    public func backwardSearch(page: Int, xPt: Double, yTopPt: Double) -> Int? {
+        backwardSearchHit(page: page, xPt: xPt, yTopPt: yTopPt)?.line
+    }
+
+    /// Maps a SyncTeX `Input:` path back to a project-relative subfile path (`nil` if it refers to the root `main.tex`/`document.tex` or an external CTAN macro file).
+    public static func resolveProjectSubfileRelativePath(
+        fromSyncTeXInputPath rawInputPath: String?,
+        mainFileLeaf: String = "main.tex",
+        knownProjectRelativePaths: Set<String>
+    ) -> String? {
+        guard let rawInputPath, !rawInputPath.isEmpty else { return nil }
+        let norm = normalizeSyncTeXPath(rawInputPath)
+        let leaf = (norm as NSString).lastPathComponent
+        if leaf == "document.tex" || (leaf == mainFileLeaf && !knownProjectRelativePaths.contains(where: { $0 != mainFileLeaf && $0.hasSuffix("/" + mainFileLeaf) })) {
+            return nil
+        }
+
+        // Match longest suffix first so `chapters/part1/intro.tex` beats `intro.tex`
+        let sortedKnown = knownProjectRelativePaths.sorted { $0.count > $1.count }
+        for candidate in sortedKnown where candidate != mainFileLeaf {
+            if norm == candidate || norm.hasSuffix("/" + candidate) {
+                return candidate
+            }
+        }
+        return nil
     }
 }
 

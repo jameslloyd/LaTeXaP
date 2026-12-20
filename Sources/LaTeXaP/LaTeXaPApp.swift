@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.5.2"
-    static let build = "19"
+    static let version = "0.6.0"
+    static let build = "20"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -148,6 +148,25 @@ struct LaTeXaPApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command])
 
+                Menu("Open Recent") {
+                    if viewModel.recentDocumentPaths.isEmpty {
+                        Button("No Recent Documents") {}
+                            .disabled(true)
+                    } else {
+                        ForEach(viewModel.recentDocumentPaths, id: \.self) { path in
+                            let leaf = (path as NSString).lastPathComponent
+                            let parent = ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+                            Button("\(leaf) — \(parent)") {
+                                viewModel.openRecentDocument(atPath: path)
+                            }
+                        }
+                        Divider()
+                        Button("Clear Menu") {
+                            viewModel.clearRecentDocuments()
+                        }
+                    }
+                }
+
                 Divider()
 
                 Button("Save") {
@@ -211,9 +230,60 @@ struct LaTeXaPApp: App {
                 }
                 .keyboardShortcut("e", modifiers: [.command])
 
+                Button("Go to Line...") {
+                    viewModel.showGoToLinePopover = true
+                }
+                .keyboardShortcut("l", modifiers: [.command])
+
                 Divider()
 
-                Button("Check Document Spelling (English UK)...") {
+                Button("Toggle % Line Comment") {
+                    viewModel.performEditorCommand(.toggleComment)
+                }
+                .keyboardShortcut("/", modifiers: [.command])
+
+                Button("Indent Lines") {
+                    viewModel.performEditorCommand(.indentSelection)
+                }
+                .keyboardShortcut("]", modifiers: [.command])
+
+                Button("Outdent Lines") {
+                    viewModel.performEditorCommand(.outdentSelection)
+                }
+                .keyboardShortcut("[", modifiers: [.command])
+
+                Menu("LaTeX Formatting") {
+                    Button("Bold (\\textbf{...})") {
+                        viewModel.performEditorCommand(.wrapBold)
+                    }
+                    .keyboardShortcut("b", modifiers: [.command, .control])
+
+                    Button("Italic / Emphasis (\\emph{...})") {
+                        viewModel.performEditorCommand(.wrapItalic)
+                    }
+                    .keyboardShortcut("i", modifiers: [.command])
+
+                    Button("Monospace (\\texttt{...})") {
+                        viewModel.performEditorCommand(.wrapMonospace)
+                    }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                    Button("Inline Math ($...$)") {
+                        viewModel.performEditorCommand(.wrapInlineMath)
+                    }
+                    .keyboardShortcut("m", modifiers: [.command, .control])
+
+                    Button("Wrap in \\begin{...}...\\end{...}") {
+                        viewModel.performEditorCommand(.wrapEnvironment("environment"))
+                    }
+                    .keyboardShortcut("e", modifiers: [.command, .control])
+                }
+
+                Toggle("Auto-Pair Delimiters ({}, [], (), $$)", isOn: $viewModel.autoPairDelimitersEnabled)
+
+                Divider()
+
+                Button("Check Document Spelling (\(viewModel.effectiveSpellCheckLanguage.displayName))...") {
                     viewModel.openSpellCheckerBar()
                 }
                 .keyboardShortcut(";", modifiers: [.command, .shift])
@@ -275,7 +345,7 @@ struct LaTeXaPApp: App {
 
                 Toggle("Light Editor Background", isOn: $viewModel.useLightEditorBackground)
 
-                Toggle("Prose Spellcheck (English UK)", isOn: $viewModel.proseSpellCheckEnabled)
+                Toggle("Prose Spellcheck (\(viewModel.effectiveSpellCheckLanguage.shortBadge))", isOn: $viewModel.proseSpellCheckEnabled)
                     .keyboardShortcut(";", modifiers: [.command, .option])
 
                 Menu("Spellcheck Dictionary") {

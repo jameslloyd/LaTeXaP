@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum SidebarTab: String, CaseIterable, Identifiable {
+    case files = "Files"
     case outline = "Outline"
     case packages = "Packages"
     case fonts = "Fonts"
@@ -12,6 +13,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var icon: String {
         switch self {
+        case .files: return "folder"
         case .outline: return "list.bullet.indent"
         case .packages: return "shippingbox"
         case .fonts: return "textformat"
@@ -39,6 +41,11 @@ private final class MainWorkspaceUIState: ObservableObject {
     @Published var showDirtySwitchAlert: Bool = false
     @Published var projectPendingDeletion: AcademicProjectDescriptor? = nil
     @Published var showDeleteProjectConfirm: Bool = false
+    @Published var showNewSubfileForm: Bool = false
+    @Published var newSubfilePathDraft: String = "sections/introduction.tex"
+    @Published var insertInputIntoMainForNewSubfile: Bool = true
+    @Published var subfileCreationError: String? = nil
+    @Published var goToLineDraft: String = ""
     var clipboardFigurePopover: NSPopover? = nil
 }
 
@@ -480,6 +487,8 @@ public struct MainWorkspaceView: View {
             Divider()
 
             switch SidebarTab(rawValue: viewModel.selectedSidebarTab) ?? .outline {
+            case .files:
+                filesTabView
             case .outline:
                 outlineTabView
             case .packages:
@@ -495,6 +504,181 @@ public struct MainWorkspaceView: View {
             }
         }
         .background(Color(NSColor.controlBackgroundColor))
+    }
+
+    private var filesTabView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("PROJECT FILES")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    viewModel.refreshProjectFileTree()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                .help("Refresh project file tree")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.12)) {
+                        uiState.subfileCreationError = nil
+                        uiState.showNewSubfileForm.toggle()
+                    }
+                } label: {
+                    Label("New File", systemImage: "doc.badge.plus")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("Create a new .tex subfile, .sty package, or .cls class inside this project")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            if uiState.showNewSubfileForm {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("sections/methods.tex or macros.sty", text: $uiState.newSubfilePathDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .onSubmit {
+                            submitNewSubfileCreation()
+                        }
+
+                    Toggle("Insert \\input / \\usepackage in main .tex", isOn: $uiState.insertInputIntoMainForNewSubfile)
+                        .controlSize(.mini)
+                        .font(.system(size: 11))
+
+                    if let err = uiState.subfileCreationError {
+                        Text(err)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
+
+                    HStack {
+                        Button("Cancel") {
+                            uiState.showNewSubfileForm = false
+                            uiState.subfileCreationError = nil
+                        }
+                        .controlSize(.mini)
+                        Spacer()
+                        Button("Create & Open") {
+                            submitNewSubfileCreation()
+                        }
+                        .controlSize(.mini)
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.07))
+                .overlay(Divider(), alignment: .bottom)
+            }
+
+            List(viewModel.projectFiles) { file in
+                let targetForFile: EditorBufferTarget? = {
+                    if file.kind == .mainTex { return .tex }
+                    if file.relativePath == viewModel.mainBibFileName { return .bib }
+                    if file.isEditableText { return .projectFile(relativePath: file.relativePath) }
+                    return nil
+                }()
+                let isActive = (targetForFile != nil && viewModel.activeEditorTarget == targetForFile)
+                let isDirty = targetForFile.map { viewModel.isBufferDirty($0) } ?? false
+
+                Button {
+                    if file.isEditableText {
+                        viewModel.openProjectSubfile(file.relativePath)
+                    } else if file.kind == .figure {
+                        viewModel.insertTextAtCaret("\\includegraphics[width=0.75\\linewidth]{\(file.relativePath)}")
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: file.kind.symbolName)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(isActive ? Color.accentColor : .secondary)
+                            .frame(width: 15)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 4) {
+                                Text(file.name)
+                                    .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                                    .lineLimit(1)
+                                if isDirty {
+                                    Circle()
+                                        .fill(Color.orange)
+                                        .frame(width: 5.5, height: 5.5)
+                                }
+                            }
+                            if !file.folderPath.isEmpty {
+                                Text(file.folderPath)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Spacer()
+
+                        if file.kind == .mainTex {
+                            Text("ROOT")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.14))
+                                .foregroundStyle(Color.accentColor)
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    if file.isEditableText {
+                        Button("Open in Editor") {
+                            viewModel.openProjectSubfile(file.relativePath)
+                        }
+                    }
+                    if file.kind == .subTex {
+                        let noExt = (file.relativePath as NSString).deletingPathExtension
+                        Button("Insert \\input{\(noExt)} at Cursor") {
+                            viewModel.insertTextAtCaret("\\input{\(noExt)}")
+                        }
+                    }
+                    if file.kind == .figure {
+                        Button("Insert \\includegraphics at Cursor") {
+                            viewModel.insertTextAtCaret("\\includegraphics[width=0.75\\linewidth]{\(file.relativePath)}")
+                        }
+                    }
+                    if let docDir = viewModel.currentFileURL?.deletingLastPathComponent() {
+                        Button("Reveal in Finder") {
+                            let url = docDir.appendingPathComponent(file.relativePath)
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                    }
+                    if file.kind == .subTex || file.kind == .styleOrClass || (file.kind == .bibliography && file.relativePath != viewModel.mainBibFileName) {
+                        Divider()
+                        Button("Delete File", role: .destructive) {
+                            viewModel.deleteProjectSubfile(file.relativePath)
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+        }
+    }
+
+    private func submitNewSubfileCreation() {
+        if viewModel.createNewProjectSubfile(
+            relativePath: uiState.newSubfilePathDraft,
+            insertReferenceIntoMain: uiState.insertInputIntoMainForNewSubfile
+        ) {
+            uiState.showNewSubfileForm = false
+            uiState.subfileCreationError = nil
+        } else {
+            uiState.subfileCreationError = "Enter a valid relative path (.tex, .sty, .cls, .bib) inside the project."
+        }
     }
 
     private var outlineTabView: some View {
@@ -514,7 +698,7 @@ public struct MainWorkspaceView: View {
             } else {
                 List(viewModel.outlineItems) { item in
                     Button {
-                        viewModel.jumpToLineRequest = item.line
+                        viewModel.jumpToOutlineItem(item)
                         viewModel.cursorLine = item.line
                         viewModel.triggerForwardSync()
                     } label: {
@@ -532,6 +716,16 @@ public struct MainWorkspaceView: View {
                                 .lineLimit(1)
 
                             Spacer()
+
+                            if let rel = item.relativeFile {
+                                Text((rel as NSString).lastPathComponent)
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.secondary.opacity(0.10))
+                                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                            }
 
                             Text("L\(item.line)")
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -1413,76 +1607,91 @@ public struct MainWorkspaceView: View {
     private var editorPane: some View {
         let texFileName = viewModel.currentFileURL?.lastPathComponent ?? "Untitled.tex"
         let bibFileName = viewModel.activeProject?.bibFile ?? "references.bib"
-        let isEditingBib = (viewModel.activeEditorTarget == .bib)
-        let activeTextBinding: Binding<String> = isEditingBib
-            ? $viewModel.managedBibContent
-            : $viewModel.sourceText
+        let isEditingBib = viewModel.activeEditorTarget.isBibSource
+        let isProseTeXTab = viewModel.activeEditorTarget.isProseTeXDocument
+        let activeTextBinding = Binding<String>(
+            get: { viewModel.activeEditorBufferText },
+            set: { viewModel.activeEditorBufferText = $0 }
+        )
 
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Button {
-                        viewModel.activeEditorTarget = .tex
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left.forwardslash.chevron.right")
-                            Text(texFileName)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        .font(.system(size: 11.5, weight: !isEditingBib ? .semibold : .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule()
-                                .fill(!isEditingBib ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08))
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(!isEditingBib ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Edit main LaTeX document (\(texFileName))")
-                    .accessibilityLabel("Edit \(texFileName)")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(viewModel.openBufferTabs) { tab in
+                            let isSelected = (viewModel.activeEditorTarget == tab)
+                            let tabDirty = viewModel.isBufferDirty(tab)
+                            let title = tab.tabTitle(mainTexName: texFileName, mainBibName: bibFileName)
+                            let iconName: String = {
+                                switch tab {
+                                case .tex: return "chevron.left.forwardslash.chevron.right"
+                                case .bib: return "books.vertical"
+                                case .projectFile:
+                                    if tab.isBibSource { return "books.vertical" }
+                                    return tab.isProseTeXDocument ? "doc.text" : "slider.horizontal.3"
+                                }
+                            }()
 
-                    Button {
-                        viewModel.activeEditorTarget = .bib
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "books.vertical")
-                            Text(bibFileName)
-                                .lineLimit(1)
-                            Text("\(viewModel.bibEntries.filter { $0.entryType != "bibitem" }.count)")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Color.pink.opacity(0.18))
-                                .foregroundStyle(.pink)
-                                .clipShape(Capsule())
-                        }
-                        .font(.system(size: 11.5, weight: isEditingBib ? .semibold : .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule()
-                                .fill(isEditingBib ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08))
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(isEditingBib ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Edit bibliography file (\(bibFileName))")
-                    .accessibilityLabel("Edit \(bibFileName)")
+                            HStack(spacing: 4) {
+                                Button {
+                                    viewModel.activeEditorTarget = tab
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: iconName)
+                                        Text(title)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if tab == .bib {
+                                            Text("\(viewModel.bibEntries.filter { $0.entryType != "bibitem" }.count)")
+                                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(Color.pink.opacity(0.18))
+                                                .foregroundStyle(.pink)
+                                                .clipShape(Capsule())
+                                        }
+                                        if tabDirty {
+                                            Circle()
+                                                .fill(Color.orange)
+                                                .frame(width: 5.5, height: 5.5)
+                                        }
+                                    }
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Edit \(tab.displayName)")
 
-                    if !viewModel.rubricTargets.studentModeHideExpl3 && !isEditingBib {
-                        Text("• LaTeX3")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .layoutPriority(-1)
+                                if case .projectFile = tab {
+                                    Button {
+                                        viewModel.closeBufferTab(tab)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(2)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Close tab \(title)")
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule()
+                                    .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08))
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
+                            )
+                        }
+
+                        if !viewModel.rubricTargets.studentModeHideExpl3 && !isEditingBib {
+                            Text("• LaTeX3")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
 
@@ -1523,8 +1732,11 @@ public struct MainWorkspaceView: View {
                 .help("Find & Replace in Editor (⌘F / ⌥⌘F)")
                 .accessibilityLabel("Find and Replace in Editor")
 
-                if !isEditingBib {
-                    let hasIssues = viewModel.proseSpellCheckEnabled && !viewModel.spellingIssues.isEmpty
+                if isProseTeXTab {
+                    let activeLang = viewModel.effectiveSpellCheckLanguage
+                    let magicOff = (viewModel.magicSpellCheckDirective == .disabled)
+                    let spellActive = viewModel.proseSpellCheckEnabled && !magicOff
+                    let hasIssues = spellActive && !viewModel.spellingIssues.isEmpty
                     let isSpellBarOpen = viewModel.editorBarMode == .spellCheck
                     Button {
                         if isSpellBarOpen {
@@ -1534,14 +1746,14 @@ public struct MainWorkspaceView: View {
                         }
                     } label: {
                         HStack(spacing: 3.5) {
-                            Image(systemName: viewModel.proseSpellCheckEnabled ? "textformat.abc" : "textformat.abc.dottedunderline")
+                            Image(systemName: spellActive ? "textformat.abc" : "textformat.abc.dottedunderline")
                                 .font(.system(size: 10))
                             Text(
-                                !viewModel.proseSpellCheckEnabled
-                                    ? "\(viewModel.spellCheckLanguage.shortBadge) Off"
+                                !spellActive
+                                    ? "\(activeLang.shortBadge) Off"
                                     : hasIssues
-                                        ? "\(viewModel.spellCheckLanguage.shortBadge) • \(viewModel.spellingIssues.count)"
-                                        : "\(viewModel.spellCheckLanguage.shortBadge) ✓"
+                                        ? "\(activeLang.shortBadge) • \(viewModel.spellingIssues.count)"
+                                        : "\(activeLang.shortBadge) ✓"
                             )
                             .font(.system(size: 10, weight: .medium))
                         }
@@ -1564,15 +1776,51 @@ public struct MainWorkspaceView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("\(viewModel.spellCheckLanguage.displayName) Prose Spell Checker — click to inspect issues & suggestions (⇧⌘;)")
-                    .accessibilityLabel("\(viewModel.spellCheckLanguage.displayName) Spell Checker")
+                    .help("\(activeLang.displayName) Prose Spell Checker — click to inspect issues & suggestions (⇧⌘;)")
+                    .accessibilityLabel("\(activeLang.displayName) Spell Checker")
                 }
 
-                Text("Ln \(viewModel.cursorLine)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
+                Button {
+                    uiState.goToLineDraft = "\(viewModel.cursorLine)"
+                    viewModel.showGoToLinePopover.toggle()
+                } label: {
+                    Text("Ln \(viewModel.cursorLine)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.08))
+                        .clipShape(Capsule())
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .help("Go to Line... (⌘L)")
+                .popover(isPresented: $viewModel.showGoToLinePopover, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Go to Line")
+                            .font(.caption.weight(.semibold))
+                        HStack(spacing: 6) {
+                            TextField("Line #", text: $uiState.goToLineDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                                .frame(width: 96)
+                                .onSubmit {
+                                    if let line = Int(uiState.goToLineDraft.trimmingCharacters(in: .whitespaces)) {
+                                        viewModel.goToLine(line)
+                                    }
+                                }
+                            Button("Jump") {
+                                if let line = Int(uiState.goToLineDraft.trimmingCharacters(in: .whitespaces)) {
+                                    viewModel.goToLine(line)
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(10)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
@@ -1589,14 +1837,15 @@ public struct MainWorkspaceView: View {
                 pendingInsertion: $viewModel.pendingEditorInsertion,
                 pendingReplacement: $viewModel.pendingEditorReplacement,
                 pendingFocusRange: $viewModel.pendingEditorFocusRange,
-                diagnostics: isEditingBib ? [] : viewModel.diagnostics,
+                pendingCommand: $viewModel.pendingEditorCommand,
+                diagnostics: viewModel.activeEditorTarget == .tex ? viewModel.diagnostics : [],
                 fontSize: viewModel.editorFontSize,
                 fontName: viewModel.editorFontName,
                 customFonts: viewModel.customFonts,
                 bibEntries: viewModel.bibEntries,
-                spellingIssues: isEditingBib ? [] : viewModel.spellingIssues,
-                spellCheckEnabled: !isEditingBib && viewModel.proseSpellCheckEnabled,
-                activeSpellingIssueRange: (!isEditingBib && viewModel.editorBarMode == .spellCheck)
+                spellingIssues: isProseTeXTab ? viewModel.spellingIssues : [],
+                spellCheckEnabled: isProseTeXTab && viewModel.proseSpellCheckEnabled && viewModel.magicSpellCheckDirective != .disabled,
+                activeSpellingIssueRange: (isProseTeXTab && viewModel.editorBarMode == .spellCheck)
                     ? {
                         let idx = viewModel.activeSpellingIssueIndex ?? 0
                         return (idx >= 0 && idx < viewModel.spellingIssues.count) ? viewModel.spellingIssues[idx].nsRange : nil
@@ -1610,6 +1859,7 @@ public struct MainWorkspaceView: View {
                     : nil,
                 editorTheme: viewModel.editorTheme,
                 lightBackground: viewModel.useLightEditorBackground,
+                autoPairDelimiters: viewModel.autoPairDelimitersEnabled,
                 onDropImageFile: { droppedURL in
                     viewModel.handleDroppedImageURL(droppedURL)
                 },

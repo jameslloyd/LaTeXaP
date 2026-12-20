@@ -318,6 +318,57 @@ public enum LaTeXSpellCheckService {
         "anemia": "anaemia", "anesthesia": "anaesthesia", "pediatric": "paediatric", "pediatrics": "paediatrics"
     ]
 
+    /// Reverse UK→US orthography map derived once from `usToUkOrthographyMap` for `en_US` American English mode.
+    private static let ukToUsOrthographyMap: [String: String] = {
+        var reversed: [String: String] = [:]
+        reversed.reserveCapacity(usToUkOrthographyMap.count)
+        for key in usToUkOrthographyMap.keys.sorted() {
+            if let ukVal = usToUkOrthographyMap[key], reversed[ukVal] == nil {
+                reversed[ukVal] = key
+            }
+        }
+        return reversed
+    }()
+
+    private static let magicSpellCheckRegex = try? NSRegularExpression(
+        pattern: #"^\s*%\s*!tex\s+spellcheck\s*=\s*([A-Za-z0-9_\-]+)"#,
+        options: [.caseInsensitive]
+    )
+
+    public enum MagicSpellCheckDirective: Equatable, Sendable {
+        case language(SpellCheckLanguage)
+        case disabled
+    }
+
+    /// Detects `% !TEX spellcheck = <lang|none>` within the leading 25 lines of a LaTeX source file.
+    public static func detectMagicDirective(in source: String) -> MagicSpellCheckDirective? {
+        guard source.contains("%"), let regex = magicSpellCheckRegex else { return nil }
+        var lineCount = 0
+        var lineStart = source.startIndex
+        while lineStart < source.endIndex && lineCount < 25 {
+            let lineEnd = source[lineStart...].firstIndex(of: "\n") ?? source.endIndex
+            let line = String(source[lineStart..<lineEnd])
+            lineCount += 1
+            if line.contains("%") && (line.contains("!") || line.contains("spellcheck") || line.contains("SPELLCHECK")) {
+                let nsLine = line as NSString
+                if let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: nsLine.length)),
+                   match.numberOfRanges >= 2 {
+                    let token = nsLine.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lowered = token.lowercased()
+                    if lowered == "none" || lowered == "off" || lowered == "false" || lowered == "disable" || lowered == "disabled" {
+                        return .disabled
+                    }
+                    if let resolved = SpellCheckLanguage.resolveMagicDirectiveToken(token) {
+                        return .language(resolved)
+                    }
+                }
+            }
+            if lineEnd == source.endIndex { break }
+            lineStart = source.index(after: lineEnd)
+        }
+        return nil
+    }
+
     public static func scan(
         source: String,
         language: SpellCheckLanguage = .ukEnglish,
@@ -342,7 +393,7 @@ public enum LaTeXSpellCheckService {
         var issuesByLocation: [Int: SpellingIssue] = [:]
         var searchStart = 0
 
-        // 1. Primary pass: macOS NSSpellChecker pinned explicitly to UK English (`en_GB`)
+        // 1. Primary pass: macOS NSSpellChecker pinned explicitly to the selected dictionary (`en_GB`, `en_US`, `de_DE`, etc.)
         //    Fast-collects misspelled ranges under `spellCheckerLock`, while serving expensive
         //    `AppleSpell` XPC `guesses(...)` calls from `cachedGuessesByLangWord` in O(1) RAM!
         while searchStart < totalLength && issuesByLocation.count < maxIssues {
@@ -378,9 +429,11 @@ public enum LaTeXSpellCheckService {
                 continue
             }
 
-            // Respect system-learned words unless it is an explicit US-only spelling in UK English mode
-            let isExplicitUSSpelling = (language == .ukEnglish && usToUkOrthographyMap[lowered] != nil)
-            if !isExplicitUSSpelling && isSystemLearnedWordCached(word) {
+            // Respect system-learned words unless it violates explicit dialect orthography (US word in UK mode, or UK word in US mode)
+            let isExplicitDialectMismatch =
+                (language.prefersBritishOrthography && usToUkOrthographyMap[lowered] != nil) ||
+                (language.prefersAmericanOrthography && ukToUsOrthographyMap[lowered] != nil)
+            if !isExplicitDialectMismatch && isSystemLearnedWordCached(word) {
                 continue
             }
 
@@ -408,8 +461,19 @@ public enum LaTeXSpellCheckService {
             )
         }
 
-        // 2. Deterministic UK English orthography pass: catches US spellings even if system dictionary was customized
-        if language == .ukEnglish,
+        // 2. Deterministic dialect orthography pass:
+        //    - British/Australian mode (`en_GB`, `en_AU`) catches US-only spellings (`color` → `colour`)
+        //    - American mode (`en_US`) catches UK-only spellings (`colour` → `color`)
+        let activeDialectMap: [String: String]? = {
+            if language.prefersBritishOrthography {
+                return usToUkOrthographyMap
+            } else if language.prefersAmericanOrthography {
+                return ukToUsOrthographyMap
+            }
+            return nil
+        }()
+
+        if let dialectMap = activeDialectMap,
            issuesByLocation.count < maxIssues,
            let wordRegex = ukWordScanRegex {
             let fullRange = NSRange(location: 0, length: (masked as NSString).length)
@@ -423,18 +487,18 @@ public enum LaTeXSpellCheckService {
                 let word = nsSource.substring(with: range)
                 let lowered = word.lowercased()
                 guard !normalizedAllowed.contains(lowered),
-                      let ukBase = usToUkOrthographyMap[lowered] else {
+                      let targetBase = dialectMap[lowered] else {
                     return
                 }
 
-                let ukCased = matchCase(of: word, onto: ukBase)
+                let casedReplacement = matchCase(of: word, onto: targetBase)
                 let lineNumber = lineNumberForUTF16Offset(range.location, lineStarts: lineStarts)
                 issuesByLocation[range.location] = SpellingIssue(
                     id: "\(range.location)-\(range.length)-\(word)",
                     word: word,
                     line: lineNumber,
                     nsRange: range,
-                    suggestions: [ukCased],
+                    suggestions: [casedReplacement],
                     language: language
                 )
                 if issuesByLocation.count >= maxIssues {
@@ -446,23 +510,31 @@ public enum LaTeXSpellCheckService {
         return issuesByLocation.values.sorted { $0.nsRange.location < $1.nsRange.location }
     }
 
-    /// Ranks UK English orthographic suggestions first (e.g., `color` → `colour`, `center` → `centre`, `organize` → `organise`).
+    /// Ranks dialect-preferred orthographic suggestions first (`color` → `colour` in UK mode, `colour` → `color` in US mode).
     public static func prioritizeSuggestions(
         for word: String,
         rawGuesses: [String],
         language: SpellCheckLanguage = .ukEnglish
     ) -> [String] {
-        guard language == .ukEnglish else {
+        guard language.prefersBritishOrthography || language.prefersAmericanOrthography else {
             return rawGuesses
         }
 
         var ordered: [String] = []
         let lowered = word.lowercased()
 
-        if let ukEquivalent = usToUkOrthographyMap[lowered] {
-            ordered.append(matchCase(of: word, onto: ukEquivalent))
-        } else if let iseCandidate = iseVariantIfApplicable(for: lowered) {
-            ordered.append(matchCase(of: word, onto: iseCandidate))
+        if language.prefersBritishOrthography {
+            if let ukEquivalent = usToUkOrthographyMap[lowered] {
+                ordered.append(matchCase(of: word, onto: ukEquivalent))
+            } else if let iseCandidate = iseVariantIfApplicable(for: lowered) {
+                ordered.append(matchCase(of: word, onto: iseCandidate))
+            }
+        } else if language.prefersAmericanOrthography {
+            if let usEquivalent = ukToUsOrthographyMap[lowered] {
+                ordered.append(matchCase(of: word, onto: usEquivalent))
+            } else if let izeCandidate = izeVariantIfApplicable(for: lowered) {
+                ordered.append(matchCase(of: word, onto: izeCandidate))
+            }
         }
 
         for guess in rawGuesses {
@@ -1279,10 +1351,13 @@ public enum LaTeXSpellCheckService {
             resolved = preferred
         } else {
             let hyphenVariant = preferred.replacingOccurrences(of: "_", with: "-")
+            let baseLang = preferred.split(separator: "_").first.map(String.init) ?? preferred
             if available.contains(hyphenVariant) {
                 resolved = hyphenVariant
             } else if let match = available.first(where: { $0.lowercased() == preferred.lowercased() || $0.lowercased() == hyphenVariant.lowercased() }) {
                 resolved = match
+            } else if baseLang != "en", let baseMatch = available.first(where: { $0.lowercased() == baseLang.lowercased() || $0.lowercased().hasPrefix(baseLang.lowercased() + "_") || $0.lowercased().hasPrefix(baseLang.lowercased() + "-") }) {
+                resolved = baseMatch
             } else {
                 resolved = preferred
             }
@@ -1292,6 +1367,40 @@ public enum LaTeXSpellCheckService {
         cachedResolvedLangByCode[preferred] = resolved
         guessCacheLock.unlock()
         return resolved
+    }
+
+    private static func izeVariantIfApplicable(for lowered: String) -> String? {
+        guard lowered.count >= 6 else { return nil }
+        let suffixes: [(uk: String, us: String)] = [
+            ("isations", "izations"),
+            ("isation", "ization"),
+            ("ising", "izing"),
+            ("ised", "ized"),
+            ("ises", "izes"),
+            ("ise", "ize")
+        ]
+        let exceptions: Set<String> = [
+            "advise", "advises", "advised", "advising",
+            "arise", "arises", "arising",
+            "chastise", "compromise", "comprise", "comprises", "comprised", "comprising",
+            "demise", "despise", "devise", "devises", "devised", "devising",
+            "disguise", "enterprise", "enterprises", "excise", "exercise", "exercises", "exercised", "exercising",
+            "franchise", "improvise", "incise", "merchandise", "otherwise", "paradise",
+            "premise", "premises", "promise", "promises", "promised", "promising",
+            "raise", "raises", "raised", "raising", "praise", "praises", "praised", "praising",
+            "revise", "revises", "revised", "revising",
+            "rise", "rises", "rising", "supervise", "supervises", "supervised", "supervising",
+            "surmise", "surprise", "surprises", "surprised", "surprising",
+            "televise", "treatise", "wise"
+        ]
+        if exceptions.contains(lowered) { return nil }
+        for pair in suffixes where lowered.hasSuffix(pair.uk) {
+            let stem = String(lowered.dropLast(pair.uk.count))
+            if stem.count >= 3 {
+                return stem + pair.us
+            }
+        }
+        return nil
     }
 
     private static func iseVariantIfApplicable(for lowered: String) -> String? {

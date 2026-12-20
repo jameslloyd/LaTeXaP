@@ -667,6 +667,7 @@ public final class LaTeXEditorTextView: NSTextView {
     public var onFindPrevious: (() -> Void)?
     public var onUseSelectionForFind: (() -> Void)?
     public var onFlushPendingEdits: (() -> Void)?
+    public var autoPairDelimitersEnabled: Bool = true
     public var editorFontSize: CGFloat = 13.5 {
         didSet {
             if oldValue != editorFontSize {
@@ -786,6 +787,131 @@ public final class LaTeXEditorTextView: NSTextView {
     public override func resignFirstResponder() -> Bool {
         onFlushPendingEdits?()
         return super.resignFirstResponder()
+    }
+
+    private static let autoPairMap: [String: String] = [
+        "{": "}",
+        "[": "]",
+        "(": ")",
+        "$": "$"
+    ]
+    private static let closingDelimiters: Set<String> = ["}", "]", ")", "$"]
+
+    private func isEscapedByBackslash(at location: Int, in nsString: NSString) -> Bool {
+        guard location > 0, location <= nsString.length else { return false }
+        var count = 0
+        var idx = location - 1
+        while idx >= 0 && nsString.character(at: idx) == 0x005C { // '\'
+            count += 1
+            if idx == 0 { break }
+            idx -= 1
+        }
+        return count % 2 == 1
+    }
+
+    public override func insertText(_ string: Any, replacementRange: NSRange) {
+        let inserted: String? = {
+            if let s = string as? String { return s }
+            if let attr = string as? NSAttributedString { return attr.string }
+            return nil
+        }()
+
+        if autoPairDelimitersEnabled,
+           let ch = inserted,
+           ch.count == 1,
+           let storage = self.textStorage {
+            let ns = storage.mutableString
+            let sel = (replacementRange.location != NSNotFound) ? replacementRange : selectedRange()
+            if sel.location >= 0, NSMaxRange(sel) <= ns.length, !isEscapedByBackslash(at: sel.location, in: ns) {
+                // 1. Non-empty selection + opening delimiter -> wrap selection in pair
+                if sel.length > 0, let closer = Self.autoPairMap[ch] {
+                    let inner = ns.substring(with: sel)
+                    let wrapped = ch + inner + closer
+                    if shouldChangeText(in: sel, replacementString: wrapped) {
+                        undoManager?.beginUndoGrouping()
+                        storage.replaceCharacters(in: sel, with: wrapped)
+                        didChangeText()
+                        undoManager?.endUndoGrouping()
+                        setSelectedRange(NSRange(location: sel.location + 1, length: sel.length))
+                        return
+                    }
+                }
+
+                // 2. Empty selection + typing over an existing auto-paired closer
+                if sel.length == 0,
+                   Self.closingDelimiters.contains(ch),
+                   sel.location < ns.length {
+                    let nextChar = ns.substring(with: NSRange(location: sel.location, length: 1))
+                    if nextChar == ch {
+                        // For '$', only step over when the next '$' is not followed by another '$'
+                        let allowStepOver: Bool = {
+                            if ch != "$" { return true }
+                            let prevIsDollar = sel.location > 0 && ns.character(at: sel.location - 1) == 0x0024
+                            return !prevIsDollar
+                        }()
+                        if allowStepOver {
+                            setSelectedRange(NSRange(location: sel.location + 1, length: 0))
+                            return
+                        }
+                    }
+                }
+
+                // 3. Empty selection + opening delimiter -> insert pair and place caret inside
+                if sel.length == 0, let closer = Self.autoPairMap[ch] {
+                    let nextIsWordChar: Bool = {
+                        guard sel.location < ns.length else { return false }
+                        let code = ns.character(at: sel.location)
+                        guard let scalar = UnicodeScalar(code) else { return false }
+                        return CharacterSet.alphanumerics.contains(scalar)
+                    }()
+                    let skipDollarAutoPair: Bool = {
+                        guard ch == "$" else { return false }
+                        let prevIsDollar = sel.location > 0 && ns.character(at: sel.location - 1) == 0x0024 && !isEscapedByBackslash(at: sel.location - 1, in: ns)
+                        return prevIsDollar
+                    }()
+
+                    if !nextIsWordChar && !skipDollarAutoPair {
+                        let pair = ch + closer
+                        if shouldChangeText(in: sel, replacementString: pair) {
+                            undoManager?.beginUndoGrouping()
+                            storage.replaceCharacters(in: sel, with: pair)
+                            didChangeText()
+                            undoManager?.endUndoGrouping()
+                            setSelectedRange(NSRange(location: sel.location + 1, length: 0))
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    public override func deleteBackward(_ sender: Any?) {
+        if autoPairDelimitersEnabled,
+           let storage = self.textStorage {
+            let ns = storage.mutableString
+            let sel = selectedRange()
+            if sel.length == 0,
+               sel.location > 0,
+               sel.location < ns.length,
+               !isEscapedByBackslash(at: sel.location - 1, in: ns) {
+                let prevChar = ns.substring(with: NSRange(location: sel.location - 1, length: 1))
+                let nextChar = ns.substring(with: NSRange(location: sel.location, length: 1))
+                if let expectedCloser = Self.autoPairMap[prevChar], expectedCloser == nextChar {
+                    let pairRange = NSRange(location: sel.location - 1, length: 2)
+                    if shouldChangeText(in: pairRange, replacementString: "") {
+                        undoManager?.beginUndoGrouping()
+                        storage.replaceCharacters(in: pairRange, with: "")
+                        didChangeText()
+                        undoManager?.endUndoGrouping()
+                        setSelectedRange(NSRange(location: sel.location - 1, length: 0))
+                        return
+                    }
+                }
+            }
+        }
+        super.deleteBackward(sender)
     }
 
     private func cursorAnchorRectInView() -> NSRect {
@@ -1070,6 +1196,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     @Binding public var pendingInsertion: EditorInsertionRequest?
     @Binding public var pendingReplacement: EditorReplacementRequest?
     @Binding public var pendingFocusRange: EditorFocusRangeRequest?
+    @Binding public var pendingCommand: EditorCommandRequest?
     public var diagnostics: [LaTeXDiagnostic]
     public var fontSize: CGFloat
     public var fontName: String
@@ -1082,6 +1209,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     public var activeFindMatchIndex: Int?
     public var editorTheme: EditorTheme
     public var lightBackground: Bool
+    public var autoPairDelimiters: Bool
     public var onDropImageFile: ((URL) -> Void)?
     public var onPasteImage: ((ClipboardImagePayload, NSRect, NSView) -> Void)?
     public var onDropFontFiles: (([URL]) -> Void)?
@@ -1104,6 +1232,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         pendingInsertion: Binding<EditorInsertionRequest?> = .constant(nil),
         pendingReplacement: Binding<EditorReplacementRequest?> = .constant(nil),
         pendingFocusRange: Binding<EditorFocusRangeRequest?> = .constant(nil),
+        pendingCommand: Binding<EditorCommandRequest?> = .constant(nil),
         diagnostics: [LaTeXDiagnostic],
         fontSize: CGFloat = 13.5,
         fontName: String = "",
@@ -1116,6 +1245,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         activeFindMatchIndex: Int? = nil,
         editorTheme: EditorTheme? = nil,
         lightBackground: Bool = true,
+        autoPairDelimiters: Bool = true,
         onDropImageFile: ((URL) -> Void)? = nil,
         onPasteImage: ((ClipboardImagePayload, NSRect, NSView) -> Void)? = nil,
         onDropFontFiles: (([URL]) -> Void)? = nil,
@@ -1137,6 +1267,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         self._pendingInsertion = pendingInsertion
         self._pendingReplacement = pendingReplacement
         self._pendingFocusRange = pendingFocusRange
+        self._pendingCommand = pendingCommand
         self.diagnostics = diagnostics
         self.fontSize = fontSize
         self.fontName = fontName
@@ -1150,6 +1281,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         let resolvedTheme = editorTheme ?? (lightBackground ? .studioLight : .studioDark)
         self.editorTheme = resolvedTheme
         self.lightBackground = resolvedTheme.isLight
+        self.autoPairDelimiters = autoPairDelimiters
         self.onDropImageFile = onDropImageFile
         self.onPasteImage = onPasteImage
         self.onDropFontFiles = onDropFontFiles
@@ -1232,6 +1364,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.onFindNext = onFindNext
         textView.onFindPrevious = onFindPrevious
         textView.onUseSelectionForFind = onUseSelectionForFind
+        textView.autoPairDelimitersEnabled = autoPairDelimiters
         textView.editorFontSize = fontSize
         textView.editorFontName = fontName
 
@@ -1298,6 +1431,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.onFindNext = onFindNext
         textView.onFindPrevious = onFindPrevious
         textView.onUseSelectionForFind = onUseSelectionForFind
+        textView.autoPairDelimitersEnabled = autoPairDelimiters
         let coordinatorRef = context.coordinator
         registerTextFlushHandler? { [weak coordinatorRef] in
             coordinatorRef?.flushPendingTextToBindingIfNeeded()
@@ -1397,6 +1531,14 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
             }
         }
 
+        if let cmdRequest = pendingCommand, context.coordinator.lastHandledCommandID != cmdRequest.id {
+            context.coordinator.lastHandledCommandID = cmdRequest.id
+            DispatchQueue.main.async {
+                context.coordinator.applyEditorTextCommand(cmdRequest.command)
+                self.pendingCommand = nil
+            }
+        }
+
         if let targetLine = jumpToLineRequest {
             DispatchQueue.main.async {
                 context.coordinator.scrollToLine(targetLine)
@@ -1417,6 +1559,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         var lastHandledInsertionID: UUID?
         var lastHandledReplacementID: UUID?
         var lastHandledFocusRangeID: UUID?
+        var lastHandledCommandID: UUID?
+        private var lastHighlightedBracketPair: (Int, Int)? = nil
 
         var hasUnflushedEditorText = false
         private var pendingTextFlushWorkItem: DispatchWorkItem?
@@ -1536,6 +1680,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
 
         public func textViewDidChangeSelection(_ notification: Notification) {
             updateCursorLine()
+            updateMatchingBracketHighlight()
             textView?.invalidateActiveLineHighlight()
             if !isEditingText {
                 // Hide autocomplete when user clicks elsewhere or moves cursor outside active token
@@ -1886,6 +2031,8 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                     )
                 }
             }
+            lastHighlightedBracketPair = nil
+            updateMatchingBracketHighlight()
         }
 
         func performCaretInsertion(_ request: EditorInsertionRequest) {
@@ -1953,19 +2100,496 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         func scrollToLine(_ targetLine: Int) {
             guard let textView = textView else { return }
             let nsString = textView.string as NSString
-            var currentLine = 1
-            var index = 0
-            while index < nsString.length && currentLine < targetLine {
-                let lineRange = nsString.lineRange(for: NSRange(location: index, length: 0))
-                index = NSMaxRange(lineRange)
-                currentLine += 1
-            }
-            let targetRange = nsString.lineRange(for: NSRange(location: min(index, max(0, nsString.length - 1)), length: 0))
+            let targetIndex: Int = {
+                let idx = max(0, min(cachedLineStartOffsets.count - 1, targetLine - 1))
+                return cachedLineStartOffsets.isEmpty ? 0 : cachedLineStartOffsets[idx]
+            }()
+            let targetRange = nsString.lineRange(for: NSRange(location: min(targetIndex, max(0, nsString.length - 1)), length: 0))
             textView.window?.makeFirstResponder(textView)
             textView.setSelectedRange(targetRange)
             textView.scrollRangeToVisible(targetRange)
             textView.showFindIndicator(for: targetRange)
             updateCursorLine()
         }
+
+        func applyEditorTextCommand(_ command: EditorTextCommand) {
+            flushPendingTextToBindingIfNeeded()
+            guard let textView = textView,
+                  let textStorage = textView.textStorage else { return }
+
+            let currentText = textView.string
+            let sel = textView.selectedRange()
+            guard let outcome = LaTeXEditorTextTransforms.apply(
+                command: command,
+                in: currentText,
+                selectedRange: sel
+            ) else { return }
+
+            if textView.shouldChangeText(in: outcome.replacementRange, replacementString: outcome.replacementText) {
+                isEditingText = true
+                textView.undoManager?.beginUndoGrouping()
+                textStorage.replaceCharacters(in: outcome.replacementRange, with: outcome.replacementText)
+                textView.didChangeText()
+                textView.undoManager?.endUndoGrouping()
+                textView.pendingEditedRange = nil
+
+                let updatedText = textView.string
+                let updatedLen = (updatedText as NSString).length
+                refreshCachedLineStartOffsets(for: updatedText as NSString)
+                invalidateOverlayCache()
+
+                let highlightSpan = NSRange(
+                    location: min(outcome.replacementRange.location, updatedLen),
+                    length: min((outcome.replacementText as NSString).length, max(0, updatedLen - min(outcome.replacementRange.location, updatedLen)))
+                )
+                LaTeXSyntaxHighlighter.shared.highlight(
+                    textStorage: textStorage,
+                    fontSize: parent.fontSize,
+                    fontName: parent.fontName,
+                    theme: parent.editorTheme,
+                    lightBackground: parent.editorTheme.isLight,
+                    targetRange: highlightSpan
+                )
+                let clampedLoc = min(max(0, outcome.newSelectedRange.location), updatedLen)
+                let clampedLen = min(max(0, outcome.newSelectedRange.length), updatedLen - clampedLoc)
+                textView.setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
+                parent.text = updatedText
+                updateCursorLine()
+                updateMatchingBracketHighlight()
+                textView.invalidateActiveLineHighlight()
+                gutterView?.needsDisplay = true
+                isEditingText = false
+            }
+        }
+
+        func updateMatchingBracketHighlight() {
+            guard let textView = textView,
+                  let layoutManager = textView.layoutManager,
+                  let textStorage = textView.textStorage else { return }
+            let ns = textStorage.mutableString
+            let len = ns.length
+            let sel = textView.selectedRange()
+            let newPair: (Int, Int)? = (sel.length == 0 && len > 1)
+                ? LaTeXEditorTextTransforms.findMatchingBracketPair(in: ns, cursorLocation: sel.location)
+                : nil
+
+            if let prev = lastHighlightedBracketPair,
+               let cur = newPair,
+               prev.0 == cur.0 && prev.1 == cur.1 {
+                return
+            }
+
+            if let prev = lastHighlightedBracketPair {
+                for loc in [prev.0, prev.1] where loc >= 0 && loc < len {
+                    layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: loc, length: 1))
+                }
+            }
+
+            lastHighlightedBracketPair = newPair
+            if let cur = newPair {
+                let isLight = parent.editorTheme.isLight
+                let color = NSColor.controlAccentColor.withAlphaComponent(isLight ? 0.22 : 0.34)
+                for loc in [cur.0, cur.1] where loc >= 0 && loc < len {
+                    layoutManager.addTemporaryAttribute(
+                        .backgroundColor,
+                        value: color,
+                        forCharacterRange: NSRange(location: loc, length: 1)
+                    )
+                }
+            }
+        }
+    }
+}
+
+public struct EditorTransformOutcome: Equatable, Sendable {
+    public let updatedText: String
+    public let replacementRange: NSRange
+    public let replacementText: String
+    public let newSelectedRange: NSRange
+}
+
+public enum LaTeXEditorTextTransforms {
+    public static func apply(
+        command: EditorTextCommand,
+        in source: String,
+        selectedRange: NSRange
+    ) -> EditorTransformOutcome? {
+        let ns = source as NSString
+        let totalLen = ns.length
+        let safeLoc = min(max(0, selectedRange.location), totalLen)
+        let safeLen = min(max(0, selectedRange.length), totalLen - safeLoc)
+        let sel = NSRange(location: safeLoc, length: safeLen)
+
+        switch command {
+        case .toggleComment:
+            return toggleLineComments(in: ns, selectedRange: sel)
+        case .indentSelection:
+            return indentOrOutdentLines(in: ns, selectedRange: sel, indent: true)
+        case .outdentSelection:
+            return indentOrOutdentLines(in: ns, selectedRange: sel, indent: false)
+        case .wrapBold:
+            return wrapOrUnwrapInline(in: ns, selectedRange: sel, prefix: "\\textbf{", suffix: "}")
+        case .wrapItalic:
+            return wrapOrUnwrapInline(in: ns, selectedRange: sel, prefix: "\\emph{", suffix: "}")
+        case .wrapMonospace:
+            return wrapOrUnwrapInline(in: ns, selectedRange: sel, prefix: "\\texttt{", suffix: "}")
+        case .wrapInlineMath:
+            return wrapOrUnwrapInline(in: ns, selectedRange: sel, prefix: "$", suffix: "$")
+        case .wrapEnvironment(let rawEnv):
+            let cleanEnv = rawEnv.trimmingCharacters(in: .whitespacesAndNewlines)
+            return wrapInEnvironment(in: ns, selectedRange: sel, envName: cleanEnv.isEmpty ? "environment" : cleanEnv)
+        }
+    }
+
+    private static func effectiveLineBlockRange(in ns: NSString, selectedRange: NSRange) -> NSRange {
+        guard ns.length > 0 else { return NSRange(location: 0, length: 0) }
+        var queryRange = selectedRange
+        // If selection is non-empty and ends right after a '\n', exclude the untouched next line
+        if queryRange.length > 1 && NSMaxRange(queryRange) <= ns.length {
+            if ns.character(at: NSMaxRange(queryRange) - 1) == 0x000A {
+                queryRange.length -= 1
+            }
+        }
+        return ns.lineRange(for: queryRange)
+    }
+
+    private static func toggleLineComments(in ns: NSString, selectedRange: NSRange) -> EditorTransformOutcome {
+        if ns.length == 0 {
+            return EditorTransformOutcome(
+                updatedText: "% ",
+                replacementRange: NSRange(location: 0, length: 0),
+                replacementText: "% ",
+                newSelectedRange: NSRange(location: 2, length: 0)
+            )
+        }
+        let blockRange = effectiveLineBlockRange(in: ns, selectedRange: selectedRange)
+        let block = ns.substring(with: blockRange)
+        let hasTrailingNewline = block.hasSuffix("\n")
+        let body = hasTrailingNewline ? String(block.dropLast()) : block
+        let lines = body.components(separatedBy: "\n")
+
+        let nonEmptyLines = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let allCommented = !nonEmptyLines.isEmpty && nonEmptyLines.allSatisfy {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("%")
+        }
+
+        var transformedLines: [String] = []
+        transformedLines.reserveCapacity(lines.count)
+        var firstLineDelta = 0
+        var totalDelta = 0
+
+        for (idx, line) in lines.enumerated() {
+            if allCommented {
+                if let pctIdx = line.firstIndex(of: "%") {
+                    let prefix = String(line[..<pctIdx])
+                    if prefix.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                        var afterIdx = line.index(after: pctIdx)
+                        var removed = 1
+                        if afterIdx < line.endIndex && line[afterIdx] == " " {
+                            afterIdx = line.index(after: afterIdx)
+                            removed = 2
+                        }
+                        let updatedLine = prefix + String(line[afterIdx...])
+                        transformedLines.append(updatedLine)
+                        if idx == 0 { firstLineDelta = -removed }
+                        totalDelta -= removed
+                        continue
+                    }
+                }
+                transformedLines.append(line)
+            } else {
+                if line.trimmingCharacters(in: .whitespaces).isEmpty && nonEmptyLines.count > 1 {
+                    transformedLines.append(line)
+                } else {
+                    let leadingWSCount = line.prefix { $0 == " " || $0 == "\t" }.count
+                    let wsIdx = line.index(line.startIndex, offsetBy: leadingWSCount)
+                    let updatedLine = String(line[..<wsIdx]) + "% " + String(line[wsIdx...])
+                    transformedLines.append(updatedLine)
+                    if idx == 0 { firstLineDelta = 2 }
+                    totalDelta += 2
+                }
+            }
+        }
+
+        let replacement = transformedLines.joined(separator: "\n") + (hasTrailingNewline ? "\n" : "")
+        let updated = ns.replacingCharacters(in: blockRange, with: replacement)
+        let newSel: NSRange
+        if selectedRange.length == 0 {
+            let newCaret = max(blockRange.location, selectedRange.location + firstLineDelta)
+            newSel = NSRange(location: newCaret, length: 0)
+        } else {
+            let newStart = max(blockRange.location, selectedRange.location + firstLineDelta)
+            let newEnd = max(newStart, NSMaxRange(selectedRange) + totalDelta)
+            newSel = NSRange(location: newStart, length: newEnd - newStart)
+        }
+        return EditorTransformOutcome(
+            updatedText: updated,
+            replacementRange: blockRange,
+            replacementText: replacement,
+            newSelectedRange: newSel
+        )
+    }
+
+    private static func indentOrOutdentLines(in ns: NSString, selectedRange: NSRange, indent: Bool) -> EditorTransformOutcome? {
+        if ns.length == 0 {
+            guard indent else { return nil }
+            return EditorTransformOutcome(
+                updatedText: "  ",
+                replacementRange: NSRange(location: 0, length: 0),
+                replacementText: "  ",
+                newSelectedRange: NSRange(location: 2, length: 0)
+            )
+        }
+        let blockRange = effectiveLineBlockRange(in: ns, selectedRange: selectedRange)
+        let block = ns.substring(with: blockRange)
+        let hasTrailingNewline = block.hasSuffix("\n")
+        let body = hasTrailingNewline ? String(block.dropLast()) : block
+        let lines = body.components(separatedBy: "\n")
+
+        var transformedLines: [String] = []
+        transformedLines.reserveCapacity(lines.count)
+        var firstLineDelta = 0
+        var totalDelta = 0
+        var changedAny = false
+
+        for (idx, line) in lines.enumerated() {
+            if indent {
+                if line.isEmpty && lines.count > 1 {
+                    transformedLines.append(line)
+                } else {
+                    transformedLines.append("  " + line)
+                    changedAny = true
+                    if idx == 0 { firstLineDelta = 2 }
+                    totalDelta += 2
+                }
+            } else {
+                if line.hasPrefix("  ") {
+                    transformedLines.append(String(line.dropFirst(2)))
+                    changedAny = true
+                    if idx == 0 { firstLineDelta = -2 }
+                    totalDelta -= 2
+                } else if line.hasPrefix(" ") || line.hasPrefix("\t") {
+                    transformedLines.append(String(line.dropFirst(1)))
+                    changedAny = true
+                    if idx == 0 { firstLineDelta = -1 }
+                    totalDelta -= 1
+                } else {
+                    transformedLines.append(line)
+                }
+            }
+        }
+
+        guard changedAny else { return nil }
+        let replacement = transformedLines.joined(separator: "\n") + (hasTrailingNewline ? "\n" : "")
+        let updated = ns.replacingCharacters(in: blockRange, with: replacement)
+        let newSel: NSRange
+        if selectedRange.length == 0 {
+            let newCaret = max(blockRange.location, selectedRange.location + firstLineDelta)
+            newSel = NSRange(location: newCaret, length: 0)
+        } else {
+            let newStart = max(blockRange.location, selectedRange.location + firstLineDelta)
+            let newEnd = max(newStart, NSMaxRange(selectedRange) + totalDelta)
+            newSel = NSRange(location: newStart, length: newEnd - newStart)
+        }
+        return EditorTransformOutcome(
+            updatedText: updated,
+            replacementRange: blockRange,
+            replacementText: replacement,
+            newSelectedRange: newSel
+        )
+    }
+
+    private static func wrapOrUnwrapInline(
+        in ns: NSString,
+        selectedRange: NSRange,
+        prefix: String,
+        suffix: String
+    ) -> EditorTransformOutcome {
+        let pLen = (prefix as NSString).length
+        let sLen = (suffix as NSString).length
+        let selectedText = ns.substring(with: selectedRange)
+
+        // 1. If selection itself already starts with `prefix` and ends with `suffix`, unwrap it
+        if selectedText.hasPrefix(prefix) && selectedText.hasSuffix(suffix) && (selectedText as NSString).length >= pLen + sLen {
+            let innerLen = (selectedText as NSString).length - pLen - sLen
+            let inner = (selectedText as NSString).substring(with: NSRange(location: pLen, length: innerLen))
+            let updated = ns.replacingCharacters(in: selectedRange, with: inner)
+            return EditorTransformOutcome(
+                updatedText: updated,
+                replacementRange: selectedRange,
+                replacementText: inner,
+                newSelectedRange: NSRange(location: selectedRange.location, length: innerLen)
+            )
+        }
+
+        // 2. If the text immediately surrounding `selectedRange` is `prefix` ... `suffix`, unwrap it
+        if selectedRange.location >= pLen && NSMaxRange(selectedRange) + sLen <= ns.length {
+            let before = ns.substring(with: NSRange(location: selectedRange.location - pLen, length: pLen))
+            let after = ns.substring(with: NSRange(location: NSMaxRange(selectedRange), length: sLen))
+            if before == prefix && after == suffix {
+                let outerRange = NSRange(location: selectedRange.location - pLen, length: selectedRange.length + pLen + sLen)
+                let updated = ns.replacingCharacters(in: outerRange, with: selectedText)
+                return EditorTransformOutcome(
+                    updatedText: updated,
+                    replacementRange: outerRange,
+                    replacementText: selectedText,
+                    newSelectedRange: NSRange(location: outerRange.location, length: selectedRange.length)
+                )
+            }
+        }
+
+        // 3. Wrap selected text (or place caret inside empty wrapper)
+        let replacement = prefix + selectedText + suffix
+        let updated = ns.replacingCharacters(in: selectedRange, with: replacement)
+        return EditorTransformOutcome(
+            updatedText: updated,
+            replacementRange: selectedRange,
+            replacementText: replacement,
+            newSelectedRange: NSRange(location: selectedRange.location + pLen, length: selectedRange.length)
+        )
+    }
+
+    private static func wrapInEnvironment(
+        in ns: NSString,
+        selectedRange: NSRange,
+        envName: String
+    ) -> EditorTransformOutcome {
+        let lineRange = ns.lineRange(for: NSRange(location: selectedRange.location, length: 0))
+        let lineStr = ns.substring(with: lineRange)
+        let indent = String(lineStr.prefix { $0 == " " || $0 == "\t" })
+        let rawSelected = ns.substring(with: selectedRange).trimmingCharacters(in: .newlines)
+
+        let innerLines: String
+        if rawSelected.isEmpty {
+            innerLines = "\(indent)  "
+        } else {
+            innerLines = rawSelected
+                .components(separatedBy: "\n")
+                .map { "\(indent)  \($0)" }
+                .joined(separator: "\n")
+        }
+
+        let openTag = "\\begin{\(envName)}"
+        let closeTag = "\(indent)\\end{\(envName)}"
+        let replacement = "\(openTag)\n\(innerLines)\n\(closeTag)"
+        let updated = ns.replacingCharacters(in: selectedRange, with: replacement)
+
+        let newSelection: NSRange
+        if envName == "environment" {
+            // Select `environment` inside `\begin{environment}` for immediate overtyping
+            newSelection = NSRange(location: selectedRange.location + 7, length: (envName as NSString).length)
+        } else if rawSelected.isEmpty {
+            newSelection = NSRange(location: selectedRange.location + (openTag as NSString).length + 1 + (innerLines as NSString).length, length: 0)
+        } else {
+            newSelection = NSRange(location: selectedRange.location + (openTag as NSString).length + 1, length: (innerLines as NSString).length)
+        }
+        return EditorTransformOutcome(
+            updatedText: updated,
+            replacementRange: selectedRange,
+            replacementText: replacement,
+            newSelectedRange: newSelection
+        )
+    }
+
+    /// Bounded O(1) (`±maxScanRadius` UTF-16 code units) matching delimiter finder skipping `\{` escapes and `%` comments.
+    public static func findMatchingBracketPair(
+        in ns: NSString,
+        cursorLocation: Int,
+        maxScanRadius: Int = 6_000
+    ) -> (Int, Int)? {
+        let len = ns.length
+        guard len > 1 else { return nil }
+
+        func isEscaped(_ idx: Int) -> Bool {
+            guard idx > 0 else { return false }
+            var backslashes = 0
+            var cur = idx - 1
+            while cur >= 0 && ns.character(at: cur) == 0x005C {
+                backslashes += 1
+                if cur == 0 { break }
+                cur -= 1
+            }
+            return backslashes % 2 == 1
+        }
+
+        func isInsideComment(_ idx: Int) -> Bool {
+            var lineStart = idx
+            while lineStart > 0 && ns.character(at: lineStart - 1) != 0x000A {
+                lineStart -= 1
+            }
+            var cur = lineStart
+            while cur < idx {
+                if ns.character(at: cur) == 0x0025 && !isEscaped(cur) { // '%'
+                    return true
+                }
+                cur += 1
+            }
+            return false
+        }
+
+        let openers: [UInt16: UInt16] = [0x007B: 0x007D, 0x005B: 0x005D, 0x0028: 0x0029] // { } [ ] ( )
+        let closers: [UInt16: UInt16] = [0x007D: 0x007B, 0x005D: 0x005B, 0x0029: 0x0028]
+
+        let candidates = [cursorLocation, cursorLocation - 1]
+        var anchorIdx: Int? = nil
+        var anchorChar: UInt16 = 0
+        for cand in candidates where cand >= 0 && cand < len {
+            let ch = ns.character(at: cand)
+            if (openers[ch] != nil || closers[ch] != nil),
+               !isEscaped(cand),
+               !isInsideComment(cand) {
+                anchorIdx = cand
+                anchorChar = ch
+                break
+            }
+        }
+        guard let startIdx = anchorIdx else { return nil }
+
+        if let targetClose = openers[anchorChar] {
+            let upperBound = min(len, startIdx + maxScanRadius)
+            var depth = 1
+            var i = startIdx + 1
+            var inComment = false
+            while i < upperBound {
+                let c = ns.character(at: i)
+                if c == 0x000A {
+                    inComment = false
+                } else if !inComment {
+                    if c == 0x0025 && !isEscaped(i) {
+                        inComment = true
+                    } else if c == anchorChar && !isEscaped(i) {
+                        depth += 1
+                    } else if c == targetClose && !isEscaped(i) {
+                        depth -= 1
+                        if depth == 0 {
+                            return (startIdx, i)
+                        }
+                    }
+                }
+                i += 1
+            }
+            return nil
+        } else if let targetOpen = closers[anchorChar] {
+            let lowerBound = max(0, startIdx - maxScanRadius)
+            var depth = 1
+            var i = startIdx - 1
+            while i >= lowerBound {
+                let c = ns.character(at: i)
+                if (c == anchorChar || c == targetOpen) && !isEscaped(i) && !isInsideComment(i) {
+                    if c == anchorChar {
+                        depth += 1
+                    } else {
+                        depth -= 1
+                        if depth == 0 {
+                            return (i, startIdx)
+                        }
+                    }
+                }
+                if i == 0 { break }
+                i -= 1
+            }
+            return nil
+        }
+        return nil
     }
 }

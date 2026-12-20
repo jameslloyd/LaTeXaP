@@ -33,15 +33,20 @@
 | **Paste Clipboard Image as Figure** | `⌘V` *(with image on clipboard)* | `Ctrl+V` *(with image on clipboard)* | Code Editor |
 | **Accept Autocomplete / Ghost Text** | `Tab` or `Return` | `Tab` or `Enter` | Code Editor |
 
-### Editing, Find & Replace, and UK English Spell Checker
+### Editing, Formatting, Find & Replace, and Multi-Language Spell Checker
 | Action | macOS Shortcut | Windows Shortcut | Ribbon / Editor Location |
 | :--- | :--- | :--- | :--- |
-| **Find in Editor (`.tex` / `.bib`)** | `⌘F` | `Ctrl+F` | **Home → Find** & Editor Header `Find` |
+| **Find in Editor (`.tex` / `.bib` / Subfile)** | `⌘F` | `Ctrl+F` | **Home → Find** & Editor Header `Find` |
 | **Find and Replace in Editor** | `⌥⌘F` | `Ctrl+H` | **Home → Replace** |
 | **Find Next / Previous Match** | `⌘G` / `⌥⌘G` *(or `Return` / `⇧Return`)* | `F3` / `Shift+F3` *(or `Enter` / `Shift+Enter`)* | Editor Find Bar `▼ / ▲` |
 | **Use Selection for Find** | `⌘E` | — *(auto-seeds on `Ctrl+F`)* | **Edit → Use Selection for Find** |
-| **Open UK English Spell Checker Bar** | `⇧⌘;` | `Ctrl+Shift+;` | **Home → Spelling (UK)** / Editor `EN-GB` Pill |
-| **Toggle UK English Prose Spellcheck** | `⌥⌘;` | `Ctrl+Alt+;` | **Review & GitHub → Spellcheck (UK)** |
+| **Go to Line...** | `⌘L` | `Ctrl+G` | **Edit → Go to Line...** & Editor `Ln X` Pill |
+| **Toggle `%` Line Comment** | `⌘/` | `Ctrl+/` | **Home → Comment %** & **Edit** Menu |
+| **Indent / Outdent Selected Lines** | `⌘]` / `⌘[` | `Tab` / `Shift+Tab` | **Edit → Indent / Outdent Lines** |
+| **Bold / Italic / Monospace Wrapper** | `⌃⌘B` / `⌘I` / `⇧⌘M` | — | **Edit → LaTeX Formatting** (`\textbf`, `\emph`, `\texttt`) |
+| **Inline Math / Environment Wrapper** | `⌃⌘M` / `⌃⌘E` | — | **Edit → LaTeX Formatting** (`$...$`, `\begin{...}`) |
+| **Open Multi-Language Spell Checker Bar** | `⇧⌘;` | `Ctrl+Shift+;` | **Home → Spelling** / Editor Language Pill |
+| **Toggle Live Prose Spellcheck** | `⌥⌘;` | `Ctrl+Alt+;` | **Review & GitHub → Spellcheck** |
 
 ### View, Typography, Proofing & GitHub
 | Action | macOS Shortcut | Windows Shortcut | Ribbon Location |
