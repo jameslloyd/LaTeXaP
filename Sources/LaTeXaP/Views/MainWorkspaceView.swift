@@ -107,6 +107,7 @@ public struct MainWorkspaceView: View {
             )
         ) {
             sidebarContent
+                .disabled(viewModel.isEditorLockedForUpdate)
                 .navigationSplitViewColumnWidth(min: 230, ideal: 265, max: 340)
         } detail: {
             VStack(spacing: 0) {
@@ -124,6 +125,7 @@ public struct MainWorkspaceView: View {
                         triggerSubmissionExportFlow()
                     }
                 )
+                .disabled(viewModel.isEditorLockedForUpdate)
                 Divider()
 
                 if viewModel.isInGitConflictState {
@@ -287,6 +289,10 @@ public struct MainWorkspaceView: View {
         }
         .sheet(isPresented: $viewModel.showBibEntryEditorSheet) {
             BibEntryEditorSheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.showAutoUpdateLockDialog) {
+            AutoUpdateLockDialogView(viewModel: viewModel)
+                .interactiveDismissDisabled(true)
         }
         .alert("Unsaved Changes in Current Project", isPresented: $uiState.showDirtySwitchAlert, presenting: uiState.pendingProjectToSwitch) { nextProject in
             Button("Save & Commit, Then Switch") {
@@ -1862,6 +1868,7 @@ public struct MainWorkspaceView: View {
                 editorTheme: viewModel.editorTheme,
                 lightBackground: viewModel.useLightEditorBackground,
                 autoPairDelimiters: viewModel.autoPairDelimitersEnabled,
+                isEditable: !viewModel.isEditorLockedForUpdate,
                 onDropImageFile: { droppedURL in
                     viewModel.handleDroppedImageURL(droppedURL)
                 },
@@ -2768,5 +2775,125 @@ struct VirtualTeXTranscriptView: NSViewRepresentable {
         if textView.string != transcript {
             textView.string = transcript
         }
+    }
+}
+
+private struct AutoUpdateLockDialogView: View {
+    @ObservedObject var viewModel: DocumentViewModel
+
+    var body: some View {
+        let targetVersion = viewModel.availableUpdate?.latestVersion ?? "Latest"
+
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.14))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Updating LaTeXaP to v\(targetVersion)")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Editing is paused while the update installs so no work can be lost.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !viewModel.autoUpdateSavedWorkSummary.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(.green)
+                        .font(.system(size: 14))
+                    Text(viewModel.autoUpdateSavedWorkSummary)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.green.opacity(0.10))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.green.opacity(0.28), lineWidth: 1)
+                )
+            }
+
+            if let err = viewModel.updateInstallErrorMessage {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text("Update Could Not Complete")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.red)
+                    }
+                    Text(err)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.red.opacity(0.08))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.red.opacity(0.25), lineWidth: 1)
+                )
+            } else {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(viewModel.updateStatusMessage ?? "Downloading and verifying LaTeXaP v\(targetVersion)...")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .padding(.vertical, 4)
+            }
+
+            Divider()
+
+            HStack {
+                if let url = viewModel.availableUpdate?.htmlURL {
+                    Button("Release Notes...") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    .controlSize(.small)
+                }
+
+                Spacer()
+
+                if viewModel.updateInstallErrorMessage != nil {
+                    Button("Postpone & Resume Editing") {
+                        viewModel.postponeAutomatedUpdateAndUnlockEditor()
+                    }
+                    .controlSize(.regular)
+
+                    Button("Retry Update") {
+                        viewModel.retryLockedUpdateInstall()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                } else {
+                    Button("Postpone Update") {
+                        viewModel.postponeAutomatedUpdateAndUnlockEditor()
+                    }
+                    .controlSize(.regular)
+                    .help("Cancel download for this session and unlock the editor")
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 460)
     }
 }

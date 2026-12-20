@@ -154,10 +154,18 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var availableUpdate: AppReleaseUpdate?
     @Published public var isInstallingUpdate: Bool = false
     @Published public var updateStatusMessage: String?
+    @Published public var showAutoUpdateLockDialog: Bool = false
+    @Published public private(set) var isEditorLockedForUpdate: Bool = false
+    @Published public private(set) var autoUpdateSavedWorkSummary: String = ""
+    @Published public private(set) var updateInstallErrorMessage: String? = nil
     @Published public var autoUpdateEnabled: Bool = false {
         didSet {
             userDefaults.set(autoUpdateEnabled, forKey: Self.autoUpdateEnabledDefaultsKey)
-            if autoUpdateEnabled, !oldValue, availableUpdate != nil, !isInstallingUpdate {
+            if autoUpdateEnabled,
+               !oldValue,
+               let update = availableUpdate,
+               !isInstallingUpdate,
+               postponedAutoUpdateVersion != update.latestVersion {
                 installAvailableUpdate()
             }
         }
@@ -391,6 +399,7 @@ public final class DocumentViewModel: ObservableObject {
     private let commitLLMService: any CommitMessageGenerating
     private let userDefaults: UserDefaults
     public let tempFiguresDirectory: URL
+    public let autoUpdateDraftRecoveryURL: URL
     private var debounceTask: Task<Void, Never>?
     private var metadataDebounceTask: Task<Void, Never>?
     private var findDebounceTask: Task<Void, Never>?
@@ -398,6 +407,9 @@ public final class DocumentViewModel: ObservableObject {
     private var autoForwardSyncTask: Task<Void, Never>?
     private var commitSuggestionTask: Task<Void, Never>?
     private var modelInstallTask: Task<Void, Never>?
+    private var updateInstallTask: Task<Void, Never>?
+    private var postponedAutoUpdateVersion: String?
+    private var lastReleaseCheckAt: Date?
     private var latestCommitDiffSummary: LaTeXCommitDiffSummary?
     private var isProgrammaticCommitDraftUpdate: Bool = false
     private var editorTextFlushHandler: (() -> Void)?
@@ -432,6 +444,7 @@ public final class DocumentViewModel: ObservableObject {
         fontLibraryService: FontLibraryService = FontLibraryService(),
         userDefaults: UserDefaults = .standard,
         tempFiguresDirectory: URL? = nil,
+        autoUpdateDraftRecoveryURL: URL? = nil,
         compileOnInit: Bool = true,
         gitRepositoryService: GitRepositoryService = GitRepositoryService(),
         gitCredentialStore: any GitCredentialStore = GitKeychainService.shared,
@@ -453,6 +466,14 @@ public final class DocumentViewModel: ObservableObject {
                 .standardizedFileURL
         }
         try? FileManager.default.createDirectory(at: self.tempFiguresDirectory, withIntermediateDirectories: true)
+        if let autoUpdateDraftRecoveryURL {
+            self.autoUpdateDraftRecoveryURL = autoUpdateDraftRecoveryURL.standardizedFileURL
+        } else {
+            self.autoUpdateDraftRecoveryURL = self.tempFiguresDirectory
+                .deletingLastPathComponent()
+                .appendingPathComponent("AutoUpdateDraftRecovery.json")
+                .standardizedFileURL
+        }
 
         self.sourceText = initialTemplate.content
         self.lastSavedSourceText = initialTemplate.content
@@ -540,6 +561,9 @@ public final class DocumentViewModel: ObservableObject {
         }
 
         self.customFonts = fontLibraryService.registerAllStoredFonts()
+        if activeRepo == nil {
+            _ = restoreAutoUpdateDraftRecoveryIfPresent()
+        }
         refreshProjectFileTree()
         refreshDerivedMetadata()
         if compileOnInit {
@@ -566,27 +590,149 @@ public final class DocumentViewModel: ObservableObject {
         autoForwardSyncTask?.cancel()
         commitSuggestionTask?.cancel()
         modelInstallTask?.cancel()
+        updateInstallTask?.cancel()
         backgroundSyncTask?.cancel()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
 
+    private struct AutoUpdateDraftRecoverySnapshot: Codable, Equatable, Sendable {
+        let sourceText: String
+        let managedBibContent: String
+        let projectSubfileBuffers: [String: String]
+        let openBufferTabs: [EditorBufferTarget]
+        let activeEditorTarget: EditorBufferTarget
+        let cursorLine: Int
+    }
+
     public func checkForUpdatesSilently() {
+        lastReleaseCheckAt = Date()
         Task { [weak self] in
             guard let self else { return }
             if let update = await UpdateCheckerService.checkForUpdate(currentVersion: AppMetadata.version) {
-                self.availableUpdate = update
-                if self.autoUpdateEnabled {
-                    await self.installUpdate(update, relaunch: true)
-                }
+                self.handleDetectedReleaseUpdate(update, startInstallAutomatically: true)
             }
         }
     }
 
+    /// Handles a newly detected release: when `autoUpdateEnabled` is active, immediately locks the editor,
+    /// flushes and saves/preserves all unsaved work, opens the blocking update dialog, and begins installation.
+    public func handleDetectedReleaseUpdate(
+        _ update: AppReleaseUpdate,
+        startInstallAutomatically: Bool = true
+    ) {
+        availableUpdate = update
+        guard autoUpdateEnabled,
+              postponedAutoUpdateVersion != update.latestVersion,
+              !isInstallingUpdate else {
+            return
+        }
+        engageAutoUpdateEditorLockAndSaveWork(for: update)
+        if startInstallAutomatically {
+            installAvailableUpdate(relaunch: true)
+        }
+    }
+
+    /// Immediately stops editing, flushes the `NSTextView` coalesced buffer, persists open files (or snapshots an untitled draft),
+    /// and opens the modal Auto-Update dialog so no work can be lost while updating.
+    @discardableResult
+    public func engageAutoUpdateEditorLockAndSaveWork(for update: AppReleaseUpdate) -> String {
+        flushPendingEditorBuffer()
+        debounceTask?.cancel()
+        isEditorLockedForUpdate = true
+        showAutoUpdateLockDialog = true
+        updateInstallErrorMessage = nil
+        updateStatusMessage = "Preparing update to LaTeXaP v\(update.latestVersion)..."
+        let summary = preserveAllWorkBeforeUpdate()
+        autoUpdateSavedWorkSummary = summary
+        return summary
+    }
+
+    @discardableResult
+    public func preserveAllWorkBeforeUpdate() -> String {
+        flushPendingEditorBuffer()
+        if let existingURL = currentFileURL {
+            let hadEdits = hasUnsavedBufferEdits
+            persistDocumentAndAssets(to: existingURL)
+            try? FileManager.default.removeItem(at: autoUpdateDraftRecoveryURL)
+            return hadEdits
+                ? "All unsaved edits were saved to \(existingURL.lastPathComponent)."
+                : "All changes in \(existingURL.lastPathComponent) are saved on disk."
+        } else if hasUnsavedBufferEdits {
+            let snapshot = AutoUpdateDraftRecoverySnapshot(
+                sourceText: sourceText,
+                managedBibContent: managedBibContent,
+                projectSubfileBuffers: projectSubfileBuffers,
+                openBufferTabs: openBufferTabs,
+                activeEditorTarget: activeEditorTarget,
+                cursorLine: cursorLine
+            )
+            let parentDir = autoUpdateDraftRecoveryURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            if let encoded = try? JSONEncoder().encode(snapshot),
+               !Self.isSymbolicLinkPath(autoUpdateDraftRecoveryURL) {
+                try? encoded.write(to: autoUpdateDraftRecoveryURL, options: .atomic)
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: NSNumber(value: Int16(0o600))],
+                    ofItemAtPath: autoUpdateDraftRecoveryURL.path
+                )
+            }
+            return "Untitled draft preserved and will reopen automatically after relaunch."
+        } else {
+            try? FileManager.default.removeItem(at: autoUpdateDraftRecoveryURL)
+            return "No unsaved changes — workspace is up to date."
+        }
+    }
+
+    @discardableResult
+    public func restoreAutoUpdateDraftRecoveryIfPresent() -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: autoUpdateDraftRecoveryURL.path),
+              !Self.isSymbolicLinkPath(autoUpdateDraftRecoveryURL),
+              let data = try? Data(contentsOf: autoUpdateDraftRecoveryURL),
+              let snapshot = try? JSONDecoder().decode(AutoUpdateDraftRecoverySnapshot.self, from: data) else {
+            return false
+        }
+        try? fm.removeItem(at: autoUpdateDraftRecoveryURL)
+        currentFileURL = nil
+        activeProject = nil
+        openBufferTabs = snapshot.openBufferTabs.isEmpty ? [.tex, .bib] : snapshot.openBufferTabs
+        projectSubfileBuffers = snapshot.projectSubfileBuffers
+        lastSavedSubfileBuffers = [:]
+        managedBibContent = snapshot.managedBibContent
+        sourceText = snapshot.sourceText
+        activeEditorTarget = openBufferTabs.contains(snapshot.activeEditorTarget) ? snapshot.activeEditorTarget : .tex
+        cursorLine = max(1, snapshot.cursorLine)
+        hasUnsavedBufferEdits = true
+        return true
+    }
+
+    public func postponeAutomatedUpdateAndUnlockEditor() {
+        updateInstallTask?.cancel()
+        updateInstallTask = nil
+        if let version = availableUpdate?.latestVersion {
+            postponedAutoUpdateVersion = version
+        }
+        isInstallingUpdate = false
+        updateInstallErrorMessage = nil
+        updateStatusMessage = nil
+        showAutoUpdateLockDialog = false
+        isEditorLockedForUpdate = false
+    }
+
+    public func retryLockedUpdateInstall() {
+        guard availableUpdate != nil else { return }
+        postponedAutoUpdateVersion = nil
+        installAvailableUpdate(relaunch: true)
+    }
+
     public func installAvailableUpdate(relaunch: Bool = true) {
         guard let update = availableUpdate, !isInstallingUpdate else { return }
-        Task { [weak self] in
+        postponedAutoUpdateVersion = nil
+        engageAutoUpdateEditorLockAndSaveWork(for: update)
+        updateInstallTask?.cancel()
+        updateInstallTask = Task { [weak self] in
             await self?.installUpdate(update, relaunch: relaunch)
         }
     }
@@ -597,14 +743,15 @@ public final class DocumentViewModel: ObservableObject {
         relaunch: Bool = true
     ) async {
         guard !isInstallingUpdate else { return }
+        if !isEditorLockedForUpdate {
+            engageAutoUpdateEditorLockAndSaveWork(for: update)
+        } else {
+            _ = preserveAllWorkBeforeUpdate()
+        }
         isInstallingUpdate = true
+        updateInstallErrorMessage = nil
         updateStatusMessage = "Downloading LaTeXaP v\(update.latestVersion)..."
         defer { isInstallingUpdate = false }
-
-        // Save any open file on disk before replacing and relaunching the app
-        if hasUnsavedBufferEdits, let existingURL = currentFileURL {
-            persistDocumentAndAssets(to: existingURL)
-        }
 
         do {
             _ = try await UpdateCheckerService.downloadAndInstallUpdate(
@@ -612,13 +759,28 @@ public final class DocumentViewModel: ObservableObject {
                 targetAppURL: targetAppURL,
                 relaunch: relaunch
             )
-            updateStatusMessage = "Installed LaTeXaP v\(update.latestVersion)."
+            guard !Task.isCancelled else { return }
+            updateStatusMessage = relaunch
+                ? "Update verified. Relaunching LaTeXaP v\(update.latestVersion)..."
+                : "Installed LaTeXaP v\(update.latestVersion)."
             if relaunch {
+                // Final safety check before termination
+                _ = preserveAllWorkBeforeUpdate()
                 NSApplication.shared.terminate(nil)
+            } else {
+                showAutoUpdateLockDialog = false
+                isEditorLockedForUpdate = false
             }
+        } catch is CancellationError {
+            updateStatusMessage = nil
         } catch {
+            guard !Task.isCancelled else { return }
+            updateInstallErrorMessage = error.localizedDescription
             updateStatusMessage = error.localizedDescription
             repoStatusMessage = error.localizedDescription
+            if !showAutoUpdateLockDialog {
+                isEditorLockedForUpdate = false
+            }
         }
     }
 
@@ -636,16 +798,21 @@ public final class DocumentViewModel: ObservableObject {
                 self.availableUpdate = update
                 alert.alertStyle = .informational
                 alert.messageText = "LaTeXaP v\(update.latestVersion) is Available"
-                alert.informativeText = "You are currently running LaTeXaP v\(AppMetadata.version). Release \(update.tagName) is ready to install."
-                alert.addButton(withTitle: "Install & Relaunch")
+                alert.informativeText = "You are currently running LaTeXaP v\(AppMetadata.version). Release \(update.tagName) is ready to install. Editing will pause and your work will be saved automatically during installation."
+                alert.addButton(withTitle: "Save & Install Now")
                 alert.addButton(withTitle: "View on GitHub")
                 alert.addButton(withTitle: "Later")
                 let response = alert.runModal()
+                if response != .alertFirstButtonReturn {
+                    self.postponedAutoUpdateVersion = update.latestVersion
+                } else {
+                    self.postponedAutoUpdateVersion = nil
+                }
                 if let suppState = alert.suppressionButton?.state {
                     self.autoUpdateEnabled = (suppState == .on)
                 }
                 if response == .alertFirstButtonReturn {
-                    await self.installUpdate(update, relaunch: true)
+                    self.installAvailableUpdate(relaunch: true)
                 } else if response == .alertSecondButtonReturn {
                     NSWorkspace.shared.open(update.htmlURL)
                 }
@@ -4066,7 +4233,13 @@ public final class DocumentViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.checkForRemoteUpdates(force: false)
+                guard let self else { return }
+                await self.checkForRemoteUpdates(force: false)
+                if !self.isInstallingUpdate,
+                   !self.showAutoUpdateLockDialog,
+                   (self.lastReleaseCheckAt == nil || Date().timeIntervalSince(self.lastReleaseCheckAt!) >= 900) {
+                    self.checkForUpdatesSilently()
+                }
             }
         }
     }

@@ -6,7 +6,7 @@
 
 # LaTeXaP Documentation Hub
 
-Welcome to the official documentation for **LaTeXaP** (`v0.6.1`), a native **macOS** (`Swift 6` + `SwiftUI` + `AppKit`) and **Windows 10/11** (`Tauri v2` + `Rust` + `React`) LaTeX & LaTeX3 (`expl3` + `xparse`) authoring studio powered by an embedded **Tectonic (`XeTeX`)** typesetting engine.
+Welcome to the official documentation for **LaTeXaP** (`v0.6.2`), a native **macOS** (`Swift 6` + `SwiftUI` + `AppKit`) and **Windows 10/11** (`Tauri v2` + `Rust` + `React`) LaTeX & LaTeX3 (`expl3` + `xparse`) authoring studio powered by an embedded **Tectonic (`XeTeX`)** typesetting engine.
 
 Zero external TeX Live, MacTeX, or MiKTeX installation is required—Tectonic is bundled inside the application and automatically downloads and caches CTAN packages on demand.
 
@@ -20,7 +20,7 @@ Zero external TeX Live, MacTeX, or MiKTeX installation is required—Tectonic is
 | **[📖 How to Use LaTeXaP](how-to-use.md)** | Everyday writers & researchers | Task-by-task manual explaining how to use every workflow: Ribbon navigation, `.tex`/`.bib` dual-buffer editing, single- vs. multi-line equations, visual `booktabs` tables & `pgfplots` charts, Figure Assistant & clipboard image paste, CrossRef/DOI/arXiv citations, custom `fontspec` fonts, GitHub multi-project sync, error demystification, and rubric budgets. |
 | **[🧩 Functions & Features Reference](features-and-functions-reference.md)** | Power users & contributors | Complete reference of **every UI control** (all 5 Ribbon tabs, 6 sidebar tabs, popovers, sheets, and status bar controls) **and every internal service & ViewModel function** across `Sources/LaTeXaP/` (Swift) and `desktop/` (Rust + TypeScript). |
 | **[⌨️ Keyboard Shortcuts & LaTeX Guide](keyboard-shortcuts-and-latex-guide.md)** | All users | Side-by-side macOS (`⌘`) and Windows (`Ctrl`) keyboard shortcuts, menu bar reference, common LaTeX math/table/figure patterns (`equation` vs. `align`), and an `expl3` / `xparse` programming cheat sheet. |
-| **[📝 Changelog](../CHANGELOG.md)** | All users | Version-by-version release history from `v0.1.0` through `v0.6.1`. |
+| **[📝 Changelog](../CHANGELOG.md)** | All users | Version-by-version release history from `v0.1.0` through `v0.6.2`. |
 
 ---
 

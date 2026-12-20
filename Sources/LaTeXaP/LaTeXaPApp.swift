@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.6.1"
-    static let build = "21"
+    static let version = "0.6.2"
+    static let build = "22"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -130,11 +130,13 @@ struct LaTeXaPApp: App {
                     viewModel.createNewBlankDocument()
                 }
                 .keyboardShortcut("n", modifiers: [.command])
+                .disabled(viewModel.isEditorLockedForUpdate)
 
                 Button("New Academic Paper Wizard...") {
                     viewModel.showPaperWizardSheet = true
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(viewModel.isEditorLockedForUpdate)
 
                 Menu("New from Starter Template") {
                     ForEach(LaTeXCatalog.templates) { template in
@@ -143,10 +145,13 @@ struct LaTeXaPApp: App {
                         }
                     }
                 }
+                .disabled(viewModel.isEditorLockedForUpdate)
+
                 Button("Open LaTeX File...") {
                     viewModel.openTexFile()
                 }
                 .keyboardShortcut("o", modifiers: [.command])
+                .disabled(viewModel.isEditorLockedForUpdate)
 
                 Menu("Open Recent") {
                     if viewModel.recentDocumentPaths.isEmpty {
@@ -241,16 +246,19 @@ struct LaTeXaPApp: App {
                     viewModel.performEditorCommand(.toggleComment)
                 }
                 .keyboardShortcut("/", modifiers: [.command])
+                .disabled(viewModel.isEditorLockedForUpdate)
 
                 Button("Indent Lines") {
                     viewModel.performEditorCommand(.indentSelection)
                 }
                 .keyboardShortcut("]", modifiers: [.command])
+                .disabled(viewModel.isEditorLockedForUpdate)
 
                 Button("Outdent Lines") {
                     viewModel.performEditorCommand(.outdentSelection)
                 }
                 .keyboardShortcut("[", modifiers: [.command])
+                .disabled(viewModel.isEditorLockedForUpdate)
 
                 Menu("LaTeX Formatting") {
                     Button("Bold (\\textbf{...})") {
@@ -278,6 +286,7 @@ struct LaTeXaPApp: App {
                     }
                     .keyboardShortcut("e", modifiers: [.command, .control])
                 }
+                .disabled(viewModel.isEditorLockedForUpdate)
 
                 Toggle("Auto-Pair Delimiters ({}, [], (), $$)", isOn: $viewModel.autoPairDelimitersEnabled)
 

@@ -8,6 +8,16 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.6.2] — 2026-12-20
+
+### Added & Improved
+- **Automated Update Editing-Lock & Save-Protection Dialog (macOS)**:
+  - Detecting a new release while **Automatically Update to Latest Release** is enabled (or starting an in-app update) now immediately flushes pending `NSTextView` keystrokes, sets `isEditorLockedForUpdate` (locking typing, pasting, drag-drop, Ribbon/Sidebar actions, and mutating menu commands across `LaTeXCodeEditorView` and `LaTeXaPApp`), and presents a non-dismissible **Updating LaTeXaP** dialog (`AutoUpdateLockDialogView`) so no work can be lost while the update downloads and relaunches.
+  - Automatically saves open manuscripts, `.bib` files, and multi-file project subfiles to disk before downloading, snapshots unsaved `Untitled.tex` drafts to `AutoUpdateDraftRecovery.json` (`0600`) with automatic relaunch restoration, and includes **Postpone Update** / **Retry Update** controls if offline.
+- Bumped application version to `0.6.2` (Build `22`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.6.2-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.6.1] — 2026-12-20
 
 ### Added & Improved

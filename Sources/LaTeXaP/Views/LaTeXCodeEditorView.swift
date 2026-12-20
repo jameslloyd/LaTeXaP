@@ -768,6 +768,7 @@ public final class LaTeXEditorTextView: NSTextView {
     }
 
     public override func paste(_ sender: Any?) {
+        guard isEditable else { return }
         if let onPasteImage, let payload = Self.extractClipboardImagePayload(from: NSPasteboard.general) {
             onFlushPendingEdits?()
             let cursorRect = cursorAnchorRectInView()
@@ -810,6 +811,7 @@ public final class LaTeXEditorTextView: NSTextView {
     }
 
     public override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard isEditable else { return }
         let inserted: String? = {
             if let s = string as? String { return s }
             if let attr = string as? NSAttributedString { return attr.string }
@@ -965,6 +967,7 @@ public final class LaTeXEditorTextView: NSTextView {
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard isEditable else { return false }
         let pboard = sender.draggingPasteboard
         let readOptions: [NSPasteboard.ReadingOptionKey: Any] = [
             .urlReadingFileURLsOnly: true
@@ -1210,6 +1213,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
     public var editorTheme: EditorTheme
     public var lightBackground: Bool
     public var autoPairDelimiters: Bool
+    public var isEditable: Bool
     public var onDropImageFile: ((URL) -> Void)?
     public var onPasteImage: ((ClipboardImagePayload, NSRect, NSView) -> Void)?
     public var onDropFontFiles: (([URL]) -> Void)?
@@ -1246,6 +1250,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         editorTheme: EditorTheme? = nil,
         lightBackground: Bool = true,
         autoPairDelimiters: Bool = true,
+        isEditable: Bool = true,
         onDropImageFile: ((URL) -> Void)? = nil,
         onPasteImage: ((ClipboardImagePayload, NSRect, NSView) -> Void)? = nil,
         onDropFontFiles: (([URL]) -> Void)? = nil,
@@ -1282,6 +1287,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         self.editorTheme = resolvedTheme
         self.lightBackground = resolvedTheme.isLight
         self.autoPairDelimiters = autoPairDelimiters
+        self.isEditable = isEditable
         self.onDropImageFile = onDropImageFile
         self.onPasteImage = onPasteImage
         self.onDropFontFiles = onDropFontFiles
@@ -1365,6 +1371,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.onFindPrevious = onFindPrevious
         textView.onUseSelectionForFind = onUseSelectionForFind
         textView.autoPairDelimitersEnabled = autoPairDelimiters
+        textView.isEditable = isEditable
         textView.editorFontSize = fontSize
         textView.editorFontName = fontName
 
@@ -1432,6 +1439,13 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         textView.onFindPrevious = onFindPrevious
         textView.onUseSelectionForFind = onUseSelectionForFind
         textView.autoPairDelimitersEnabled = autoPairDelimiters
+        if textView.isEditable != isEditable {
+            if !isEditable {
+                context.coordinator.flushPendingTextToBindingIfNeeded()
+                context.coordinator.popupController.hide()
+            }
+            textView.isEditable = isEditable
+        }
         let coordinatorRef = context.coordinator
         registerTextFlushHandler? { [weak coordinatorRef] in
             coordinatorRef?.flushPendingTextToBindingIfNeeded()
@@ -2115,6 +2129,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         func applyEditorTextCommand(_ command: EditorTextCommand) {
             flushPendingTextToBindingIfNeeded()
             guard let textView = textView,
+                  textView.isEditable,
                   let textStorage = textView.textStorage else { return }
 
             let currentText = textView.string

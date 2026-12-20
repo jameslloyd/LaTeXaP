@@ -4024,4 +4024,124 @@ struct LaTeXaPTests {
         let reloadedVM = DocumentViewModel(userDefaults: defaults, compileOnInit: false)
         #expect(reloadedVM.showPDFPreview == true)
     }
+
+    @Test @MainActor func autoUpdateDetectionShowsLockDialogSavesOpenFilesAndRecoversUntitledDrafts() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("LaTeXaPAutoUpdateLock-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let suiteName = "com.latexap.tests.autoupdatelock.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let recoveryURL = tempRoot.appendingPathComponent("AutoUpdateDraftRecovery.json")
+        let mockUpdate = AppReleaseUpdate(
+            latestVersion: "9.9.0",
+            tagName: "v9.9.0",
+            htmlURL: URL(string: "https://github.com/jameslloyd/LaTeXaP/releases/tag/v9.9.0")!
+        )
+
+        // 1. File-backed manuscript: auto-update disabled -> detects update passively without locking editor
+        let texURL = tempRoot.appendingPathComponent("paper.tex")
+        try "\\documentclass{article}\n\\begin{document}\nInitial\n\\end{document}\n"
+            .write(to: texURL, atomically: true, encoding: .utf8)
+
+        let vm = DocumentViewModel(
+            userDefaults: defaults,
+            autoUpdateDraftRecoveryURL: recoveryURL,
+            compileOnInit: false
+        )
+        #expect(vm.loadDocumentFromDisk(at: texURL))
+        vm.autoUpdateEnabled = false
+        vm.handleDetectedReleaseUpdate(mockUpdate, startInstallAutomatically: false)
+        #expect(vm.availableUpdate == mockUpdate)
+        #expect(!vm.isEditorLockedForUpdate)
+        #expect(!vm.showAutoUpdateLockDialog)
+
+        // 2. File-backed manuscript + subfile + pending coalesced keystrokes + auto-update enabled:
+        //    immediately flushes keystrokes, saves main.tex + subfile to disk, locks editing, and opens dialog!
+        #expect(vm.createNewProjectSubfile(
+            relativePath: "sections/results.tex",
+            initialContent: "\\section{Results}\nSaved before update.\n",
+            insertReferenceIntoMain: true
+        ))
+        vm.activeEditorTarget = .tex
+        var pendingKeystrokeBuffer: String? = "\\documentclass{article}\n\\begin{document}\nTyped right before update!\n\\input{sections/results}\n\\end{document}\n"
+        vm.registerEditorTextFlushHandler { [weak vm] in
+            if let unflushed = pendingKeystrokeBuffer {
+                pendingKeystrokeBuffer = nil
+                vm?.sourceText = unflushed
+            }
+        }
+
+        defaults.set(true, forKey: "LaTeXaP.autoUpdateEnabled")
+        let autoVM = DocumentViewModel(
+            userDefaults: defaults,
+            autoUpdateDraftRecoveryURL: recoveryURL,
+            compileOnInit: false
+        )
+        #expect(autoVM.loadDocumentFromDisk(at: texURL))
+        #expect(autoVM.createNewProjectSubfile(
+            relativePath: "sections/results.tex",
+            initialContent: "\\section{Results}\nSaved before update.\n",
+            insertReferenceIntoMain: true
+        ))
+        autoVM.activeEditorTarget = .tex
+        pendingKeystrokeBuffer = "\\documentclass{article}\n\\begin{document}\nTyped right before update!\n\\input{sections/results}\n\\end{document}\n"
+        autoVM.registerEditorTextFlushHandler { [weak autoVM] in
+            if let unflushed = pendingKeystrokeBuffer {
+                pendingKeystrokeBuffer = nil
+                autoVM?.sourceText = unflushed
+            }
+        }
+
+        autoVM.handleDetectedReleaseUpdate(mockUpdate, startInstallAutomatically: false)
+        #expect(autoVM.isEditorLockedForUpdate == true)
+        #expect(autoVM.showAutoUpdateLockDialog == true)
+        #expect(autoVM.hasUnsavedBufferEdits == false)
+        #expect(autoVM.autoUpdateSavedWorkSummary.contains("paper.tex"))
+
+        let savedMainOnDisk = try String(contentsOf: texURL, encoding: .utf8)
+        #expect(savedMainOnDisk.contains("Typed right before update!"))
+        let savedSubfileOnDisk = try String(contentsOf: tempRoot.appendingPathComponent("sections/results.tex"), encoding: .utf8)
+        #expect(savedSubfileOnDisk.contains("Saved before update."))
+
+        // Postponing unlocks editing and suppresses re-locking for the same version in this session
+        autoVM.postponeAutomatedUpdateAndUnlockEditor()
+        #expect(autoVM.isEditorLockedForUpdate == false)
+        #expect(autoVM.showAutoUpdateLockDialog == false)
+        autoVM.handleDetectedReleaseUpdate(mockUpdate, startInstallAutomatically: false)
+        #expect(autoVM.isEditorLockedForUpdate == false)
+
+        // 3. Unsaved Untitled draft (`currentFileURL == nil`): snapshots untitled work and restores after relaunch!
+        let untitledVM = DocumentViewModel(
+            userDefaults: defaults,
+            autoUpdateDraftRecoveryURL: recoveryURL,
+            compileOnInit: false
+        )
+        untitledVM.sourceText = "\\documentclass{article}\n\\begin{document}\nUntitled breakthrough theorem.\n\\end{document}"
+        untitledVM.managedBibContent = "@article{euler1748, author={Euler, L.}, title={Introductio}, year={1748}}"
+        untitledVM.cursorLine = 3
+        #expect(untitledVM.currentFileURL == nil)
+        #expect(untitledVM.hasUnsavedBufferEdits == true)
+
+        untitledVM.handleDetectedReleaseUpdate(mockUpdate, startInstallAutomatically: false)
+        #expect(untitledVM.isEditorLockedForUpdate == true)
+        #expect(untitledVM.showAutoUpdateLockDialog == true)
+        #expect(fm.fileExists(atPath: recoveryURL.path))
+        #expect(untitledVM.autoUpdateSavedWorkSummary.contains("Untitled draft preserved"))
+
+        // Simulate app relaunch after update completes -> untitled work is restored automatically and recovery file cleaned up
+        let relaunchedVM = DocumentViewModel(
+            userDefaults: defaults,
+            autoUpdateDraftRecoveryURL: recoveryURL,
+            compileOnInit: false
+        )
+        #expect(relaunchedVM.sourceText.contains("Untitled breakthrough theorem."))
+        #expect(relaunchedVM.managedBibContent.contains("euler1748"))
+        #expect(relaunchedVM.cursorLine == 3)
+        #expect(relaunchedVM.hasUnsavedBufferEdits == true)
+        #expect(!fm.fileExists(atPath: recoveryURL.path))
+    }
 }
