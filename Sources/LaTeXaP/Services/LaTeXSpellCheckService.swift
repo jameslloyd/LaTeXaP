@@ -2,6 +2,41 @@ import AppKit
 import Foundation
 
 public enum LaTeXSpellCheckService {
+    private static let spellCheckerLock = NSLock()
+    private static let guessCacheLock = NSLock()
+    private static var cachedGuessesByLangWord: [String: [String]] = [:]
+    private static var cachedSystemLearnedByWord: [String: Bool] = [:]
+    private static var cachedResolvedLangByCode: [String: String] = [:]
+
+    // Precompiled static regular expressions (compiled once per process instead of per keystroke/scan)
+    private static let ukWordScanRegex = try? NSRegularExpression(pattern: #"\b[A-Za-z]{3,}\b"#)
+    private static let commentMaskRegex = try? NSRegularExpression(pattern: #"(?<!\\)%.*$"#, options: [.anchorsMatchLines])
+    private static let expl3BlockRegex = try? NSRegularExpression(pattern: #"\\ExplSyntaxOn[\s\S]*?(?:\\ExplSyntaxOff|$)"#)
+    private static let makeatletterBlockRegex = try? NSRegularExpression(pattern: #"\\makeatletter[\s\S]*?(?:\\makeatother|$)"#)
+    private static let excludedEnvironmentsRegex: NSRegularExpression? = {
+        let envGroup = excludedEnvironments.joined(separator: "|")
+        return try? NSRegularExpression(pattern: #"\\begin\{("# + envGroup + #")\}[\s\S]*?\\end\{\1\}"#)
+    }()
+    private static let displayDollarMathRegex = try? NSRegularExpression(pattern: #"\$\$[\s\S]*?\$\$"#)
+    private static let displayBracketMathRegex = try? NSRegularExpression(pattern: #"\\\[[\s\S]*?\\\]"#)
+    private static let inlineParenMathRegex = try? NSRegularExpression(pattern: #"\\\([\s\S]*?\\\)"#)
+    private static let inlineDollarMathRegex = try? NSRegularExpression(pattern: #"(?<!\\)\$[^$\n]+(?<!\\)\$"#)
+    private static let verbMaskRegex = try? NSRegularExpression(pattern: #"\\verb\*?([^a-zA-Z\s])[^\n]*?\1"#)
+    private static let lstinlineMaskRegex = try? NSRegularExpression(pattern: #"\\lstinline\*?(?:\s*\[[^\]]*\])?\s*([^a-zA-Z\s{])[^\n]*?\1"#)
+    private static let mintinlineMaskRegex = try? NSRegularExpression(pattern: #"\\mintinline\*?(?:\s*\[[^\]]*\])?\s*\{[^{}]*\}\s*([^a-zA-Z\s{])[^\n]*?\1"#)
+    private static let urlMaskRegex = try? NSRegularExpression(pattern: #"https?://[^\s}\]]+"#)
+    private static let emailMaskRegex = try? NSRegularExpression(pattern: #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
+    private static let accentedWordMidRegex = try? NSRegularExpression(
+        pattern: #"[A-Za-z]+\\(?:['"`^~=.][A-Za-z]?|['"`^~=.]\{[A-Za-z]+\}|[uvHckbdrt](?:\{[A-Za-z]+\}|\s+[A-Za-z])|(?:ae|AE|oe|OE|aa|AA|ss|o|O|l|L)\b(?:\{\})?)[A-Za-z]*"#
+    )
+    private static let accentedWordStartRegex = try? NSRegularExpression(
+        pattern: #"\\(?:['"`^~=.]\{?[A-Za-z]\}?|[uvHckbdrt]\{[A-Za-z]+\}|(?:ae|AE|oe|OE|aa|AA|ss|o|O|l|L)(?:\{\}|\s+))[A-Za-z]+"#
+    )
+    private static let letAliasMaskRegex = try? NSRegularExpression(pattern: #"\\let\s*\\[a-zA-Z@_*]+(?:\s*=)?\s*\\[a-zA-Z@_*]+"#)
+    private static let macroParamMaskRegex = try? NSRegularExpression(pattern: #"#{1,2}[1-9]"#)
+    private static let lineBreakCmdMaskRegex = try? NSRegularExpression(pattern: #"\\\\\*?(?:\s*\[[^\]]*\])?"#)
+    private static let escapeCharMaskRegex = try? NSRegularExpression(pattern: #"\\[,;:! /@#$%&_~^{}\-]"#)
+    private static let punctuationLigatureMaskRegex = try? NSRegularExpression(pattern: #"``|''|---|--|~"#, options: [])
     private static let excludedEnvironments: [String] = [
         // Math environments
         "equation", "equation\\*",
@@ -302,22 +337,27 @@ public enum LaTeXSpellCheckService {
             .union(ignoredWords.map { $0.lowercased() })
             .union(learnedWords.map { $0.lowercased() })
 
-        let checker = NSSpellChecker.shared
-        let resolvedLanguage = resolveAvailableCheckerLanguage(for: language, checker: checker)
+        let resolvedLanguage = resolveAvailableCheckerLanguage(for: language)
 
         var issuesByLocation: [Int: SpellingIssue] = [:]
         var searchStart = 0
 
         // 1. Primary pass: macOS NSSpellChecker pinned explicitly to UK English (`en_GB`)
+        //    Fast-collects misspelled ranges under `spellCheckerLock`, while serving expensive
+        //    `AppleSpell` XPC `guesses(...)` calls from `cachedGuessesByLangWord` in O(1) RAM!
         while searchStart < totalLength && issuesByLocation.count < maxIssues {
-            let misspelledRange = checker.checkSpelling(
-                of: masked,
-                startingAt: searchStart,
-                language: resolvedLanguage,
-                wrap: false,
-                inSpellDocumentWithTag: 0,
-                wordCount: nil
-            )
+            let misspelledRange: NSRange = {
+                spellCheckerLock.lock()
+                defer { spellCheckerLock.unlock() }
+                return NSSpellChecker.shared.checkSpelling(
+                    of: masked,
+                    startingAt: searchStart,
+                    language: resolvedLanguage,
+                    wrap: false,
+                    inSpellDocumentWithTag: 0,
+                    wordCount: nil
+                )
+            }()
             guard misspelledRange.location != NSNotFound, misspelledRange.length > 0 else {
                 break
             }
@@ -340,16 +380,16 @@ public enum LaTeXSpellCheckService {
 
             // Respect system-learned words unless it is an explicit US-only spelling in UK English mode
             let isExplicitUSSpelling = (language == .ukEnglish && usToUkOrthographyMap[lowered] != nil)
-            if !isExplicitUSSpelling && checker.hasLearnedWord(word) {
+            if !isExplicitUSSpelling && isSystemLearnedWordCached(word) {
                 continue
             }
 
-            let rawGuesses = checker.guesses(
-                forWordRange: misspelledRange,
-                in: masked,
-                language: resolvedLanguage,
-                inSpellDocumentWithTag: 0
-            ) ?? []
+            let rawGuesses = cachedOrFetchGuesses(
+                word: word,
+                wordRange: misspelledRange,
+                inMaskedText: masked,
+                resolvedLanguage: resolvedLanguage
+            )
 
             let rankedSuggestions = prioritizeSuggestions(
                 for: word,
@@ -371,7 +411,7 @@ public enum LaTeXSpellCheckService {
         // 2. Deterministic UK English orthography pass: catches US spellings even if system dictionary was customized
         if language == .ukEnglish,
            issuesByLocation.count < maxIssues,
-           let wordRegex = try? NSRegularExpression(pattern: #"\b[A-Za-z]{3,}\b"#) {
+           let wordRegex = ukWordScanRegex {
             let fullRange = NSRange(location: 0, length: (masked as NSString).length)
             wordRegex.enumerateMatches(in: masked, options: [], range: fullRange) { match, _, stop in
                 guard let range = match?.range,
@@ -472,8 +512,8 @@ public enum LaTeXSpellCheckService {
             }
         }
 
-        func maskPattern(_ pattern: String, options: NSRegularExpression.Options = []) {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return }
+        func maskRegex(_ regex: NSRegularExpression?) {
+            guard let regex else { return }
             for match in regex.matches(in: source, range: NSRange(location: 0, length: length)) {
                 maskRange(match.range)
             }
@@ -487,11 +527,11 @@ public enum LaTeXSpellCheckService {
         }
 
         // 2. Mask % comments
-        maskPattern(#"(?<!\\)%.*$"#, options: [.anchorsMatchLines])
+        maskRegex(commentMaskRegex)
 
         // 3. Mask \ExplSyntaxOn ... \ExplSyntaxOff and \makeatletter ... \makeatother blocks
-        maskPattern(#"\\ExplSyntaxOn[\s\S]*?(?:\\ExplSyntaxOff|$)"#)
-        maskPattern(#"\\makeatletter[\s\S]*?(?:\\makeatother|$)"#)
+        maskRegex(expl3BlockRegex)
+        maskRegex(makeatletterBlockRegex)
 
         // 4. Mask non-prose preamble declarations before \begin{document} while preserving free-text
         //    prose controls in the preamble (`\title{...}`, `\subtitle{...}`, `\thanks{...}`, `\keywords{...}`,
@@ -506,29 +546,28 @@ public enum LaTeXSpellCheckService {
         }
 
         // 5. Mask math, code, verbatim, chemistry, and TikZ/PGF environments
-        let envGroup = excludedEnvironments.joined(separator: "|")
-        maskPattern(#"\\begin\{("# + envGroup + #")\}[\s\S]*?\\end\{\1\}"#)
+        maskRegex(excludedEnvironmentsRegex)
 
-        // 5. Mask display & inline math + delimited verbatim/inline-listing spans
-        maskPattern(#"\$\$[\s\S]*?\$\$"#)
-        maskPattern(#"\\\[[\s\S]*?\\\]"#)
-        maskPattern(#"\\\([\s\S]*?\\\)"#)
-        maskPattern(#"(?<!\\)\$[^$\n]+(?<!\\)\$"#)
-        maskPattern(#"\\verb\*?([^a-zA-Z\s])[^\n]*?\1"#)
-        maskPattern(#"\\lstinline\*?(?:\s*\[[^\]]*\])?\s*([^a-zA-Z\s{])[^\n]*?\1"#)
-        maskPattern(#"\\mintinline\*?(?:\s*\[[^\]]*\])?\s*\{[^{}]*\}\s*([^a-zA-Z\s{])[^\n]*?\1"#)
+        // 5b. Mask display & inline math + delimited verbatim/inline-listing spans
+        maskRegex(displayDollarMathRegex)
+        maskRegex(displayBracketMathRegex)
+        maskRegex(inlineParenMathRegex)
+        maskRegex(inlineDollarMathRegex)
+        maskRegex(verbMaskRegex)
+        maskRegex(lstinlineMaskRegex)
+        maskRegex(mintinlineMaskRegex)
 
         // 6. Mask URLs and email addresses (e.g. inside \author blocks)
-        maskPattern(#"https?://[^\s}\]]+"#)
-        maskPattern(#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
+        maskRegex(urlMaskRegex)
+        maskRegex(emailMaskRegex)
 
         // 7. Mask TeX-accented words (e.g. Schr\"{o}dinger, Erd\H{o}s, na\"{i}ve, fa\c{c}ade, Poincar\'{e}, \ae, \oe, \ss)
         // before command stripping so accent macros do not slice a single word into false-positive fragments.
-        maskPattern(#"[A-Za-z]+\\(?:['"`^~=.][A-Za-z]?|['"`^~=.]\{[A-Za-z]+\}|[uvHckbdrt](?:\{[A-Za-z]+\}|\s+[A-Za-z])|(?:ae|AE|oe|OE|aa|AA|ss|o|O|l|L)\b(?:\{\})?)[A-Za-z]*"#)
-        maskPattern(#"\\(?:['"`^~=.]\{?[A-Za-z]\}?|[uvHckbdrt]\{[A-Za-z]+\}|(?:ae|AE|oe|OE|aa|AA|ss|o|O|l|L)(?:\{\}|\s+))[A-Za-z]+"#)
+        maskRegex(accentedWordMidRegex)
+        maskRegex(accentedWordStartRegex)
 
         // 8. Mask \let\cmdA\cmdB and \def/\edef/\gdef/\xdef macro definitions
-        maskPattern(#"\\let\s*\\[a-zA-Z@_*]+(?:\s*=)?\s*\\[a-zA-Z@_*]+"#)
+        maskRegex(letAliasMaskRegex)
 
         // 9. Brace- & bracket-balanced pass over all LaTeX commands and \begin{...} / \end{...} headers:
         //    - Masks every \command token (expl3 `:`, `_`, `@`, `*`) and attached `[...]` option blocks (even with nested `{...}`).
@@ -539,10 +578,10 @@ public enum LaTeXSpellCheckService {
 
         // 10. Mask macro parameter tokens (#1, ##1), non-letter TeX spacing/escapes (\\, \\[4pt], \,, \;, \&, \_),
         //     LaTeX smart quotes (`` and ''), non-breaking ties (~), and dashes (--- / --).
-        maskPattern(#"#{1,2}[1-9]"#)
-        maskPattern(#"\\\\\*?(?:\s*\[[^\]]*\])?"#)
-        maskPattern(#"\\[,;:! /@#$%&_~^{}\-]"#)
-        maskPattern(#"``|''|---|--|~"#, options: [])
+        maskRegex(macroParamMaskRegex)
+        maskRegex(lineBreakCmdMaskRegex)
+        maskRegex(escapeCharMaskRegex)
+        maskRegex(punctuationLigatureMaskRegex)
 
         return String(utf16CodeUnits: codeUnits, count: length)
     }
@@ -1167,23 +1206,92 @@ public enum LaTeXSpellCheckService {
         }
     }
 
+    private static func isSystemLearnedWordCached(_ word: String) -> Bool {
+        guessCacheLock.lock()
+        if let cached = cachedSystemLearnedByWord[word] {
+            guessCacheLock.unlock()
+            return cached
+        }
+        guessCacheLock.unlock()
+
+        spellCheckerLock.lock()
+        let learned = NSSpellChecker.shared.hasLearnedWord(word)
+        spellCheckerLock.unlock()
+
+        guessCacheLock.lock()
+        if cachedSystemLearnedByWord.count > 4_096 {
+            cachedSystemLearnedByWord.removeAll(keepingCapacity: true)
+        }
+        cachedSystemLearnedByWord[word] = learned
+        guessCacheLock.unlock()
+        return learned
+    }
+
+    private static func cachedOrFetchGuesses(
+        word: String,
+        wordRange: NSRange,
+        inMaskedText masked: String,
+        resolvedLanguage: String
+    ) -> [String] {
+        let key = "\(resolvedLanguage):\(word)"
+        guessCacheLock.lock()
+        if let cached = cachedGuessesByLangWord[key] {
+            guessCacheLock.unlock()
+            return cached
+        }
+        guessCacheLock.unlock()
+
+        spellCheckerLock.lock()
+        let raw = NSSpellChecker.shared.guesses(
+            forWordRange: wordRange,
+            in: masked,
+            language: resolvedLanguage,
+            inSpellDocumentWithTag: 0
+        ) ?? []
+        spellCheckerLock.unlock()
+
+        guessCacheLock.lock()
+        if cachedGuessesByLangWord.count > 4_096 {
+            cachedGuessesByLangWord.removeAll(keepingCapacity: true)
+        }
+        cachedGuessesByLangWord[key] = raw
+        guessCacheLock.unlock()
+        return raw
+    }
+
     private static func resolveAvailableCheckerLanguage(
-        for language: SpellCheckLanguage,
-        checker: NSSpellChecker
+        for language: SpellCheckLanguage
     ) -> String {
         let preferred = language.nsSpellCheckerCode
-        let available = checker.availableLanguages
+        guessCacheLock.lock()
+        if let cached = cachedResolvedLangByCode[preferred] {
+            guessCacheLock.unlock()
+            return cached
+        }
+        guessCacheLock.unlock()
+
+        spellCheckerLock.lock()
+        let available = NSSpellChecker.shared.availableLanguages
+        spellCheckerLock.unlock()
+
+        let resolved: String
         if available.contains(preferred) {
-            return preferred
+            resolved = preferred
+        } else {
+            let hyphenVariant = preferred.replacingOccurrences(of: "_", with: "-")
+            if available.contains(hyphenVariant) {
+                resolved = hyphenVariant
+            } else if let match = available.first(where: { $0.lowercased() == preferred.lowercased() || $0.lowercased() == hyphenVariant.lowercased() }) {
+                resolved = match
+            } else {
+                resolved = preferred
+            }
         }
-        let hyphenVariant = preferred.replacingOccurrences(of: "_", with: "-")
-        if available.contains(hyphenVariant) {
-            return hyphenVariant
-        }
-        if let match = available.first(where: { $0.lowercased() == preferred.lowercased() || $0.lowercased() == hyphenVariant.lowercased() }) {
-            return match
-        }
-        return preferred
+
+        guessCacheLock.lock()
+        cachedResolvedLangByCode[preferred] = resolved
+        guessCacheLock.unlock()
+        return resolved
     }
 
     private static func iseVariantIfApplicable(for lowered: String) -> String? {

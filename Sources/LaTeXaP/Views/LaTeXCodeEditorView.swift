@@ -11,6 +11,9 @@ public final class LaTeXSyntaxHighlighter {
     private let inlineMathRegex: NSRegularExpression?
     private let argumentTokenRegex: NSRegularExpression?
     private let commentRegex: NSRegularExpression?
+    private var cachedFontKey: String = ""
+    private var cachedRegularFont: NSFont?
+    private var cachedSemiboldFont: NSFont?
 
     private init() {
         // expl3 commands: \module_func:arg or \l_module_var_tl or \g_... or \c_... or \__module_...
@@ -55,19 +58,53 @@ public final class LaTeXSyntaxHighlighter {
         return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
     }
 
+    private func resolvedFonts(name: String, size: CGFloat) -> (base: NSFont, bold: NSFont) {
+        let key = "\(name)|\(size)"
+        if key == cachedFontKey, let reg = cachedRegularFont, let bold = cachedSemiboldFont {
+            return (reg, bold)
+        }
+        let reg = Self.resolveFont(name: name, size: size, weight: .regular)
+        let bold = Self.resolveFont(name: name, size: size, weight: .semibold)
+        cachedFontKey = key
+        cachedRegularFont = reg
+        cachedSemiboldFont = bold
+        return (reg, bold)
+    }
+
     public func highlight(
         textStorage: NSTextStorage,
         fontSize: CGFloat = 13.5,
         fontName: String = "",
         theme: EditorTheme? = nil,
-        lightBackground: Bool = true
+        lightBackground: Bool = true,
+        targetRange: NSRange? = nil
     ) {
-        let string = textStorage.string
-        let fullRange = NSRange(location: 0, length: (string as NSString).length)
-        guard fullRange.length > 0 else { return }
+        let nsString: NSString = textStorage.mutableString
+        let totalLength = nsString.length
+        guard totalLength > 0 else { return }
 
-        let baseFont = Self.resolveFont(name: fontName, size: fontSize, weight: .regular)
-        let boldFont = Self.resolveFont(name: fontName, size: fontSize, weight: .semibold)
+        let effectiveRange: NSRange
+        if let target = targetRange {
+            let safeLoc = min(max(0, target.location), totalLength)
+            let safeEnd = min(max(safeLoc, target.location + max(0, target.length)), totalLength)
+            let clamped = NSRange(location: safeLoc, length: safeEnd - safeLoc)
+            effectiveRange = nsString.paragraphRange(for: clamped)
+            guard effectiveRange.length > 0 else { return }
+        } else {
+            effectiveRange = NSRange(location: 0, length: totalLength)
+        }
+
+        // Slice ONLY the target paragraph(s) before passing to Swift NSRegularExpression so Foundation
+        // bridges ~100 bytes instead of copying a 50 KB+ NSTextStorage backing buffer 6 times per keystroke.
+        let slice = effectiveRange.length == totalLength
+            ? (nsString as String)
+            : nsString.substring(with: effectiveRange)
+        let sliceFullRange = NSRange(location: 0, length: effectiveRange.length)
+        let baseOffset = effectiveRange.location
+
+        let fonts = resolvedFonts(name: fontName, size: fontSize)
+        let baseFont = fonts.base
+        let boldFont = fonts.bold
 
         let resolvedTheme = theme ?? (lightBackground ? .studioLight : .studioDark)
         let palette = EditorColorPalette.palette(for: resolvedTheme)
@@ -76,60 +113,73 @@ public final class LaTeXSyntaxHighlighter {
         textStorage.setAttributes([
             .font: baseFont,
             .foregroundColor: palette.baseText
-        ], range: fullRange)
+        ], range: effectiveRange)
 
         // 1. Inline math ($...$)
-        inlineMathRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
-            guard let range = match?.range else { return }
-            textStorage.addAttribute(.foregroundColor, value: palette.mathColor, range: range)
+        inlineMathRegex?.enumerateMatches(in: slice, range: sliceFullRange) { match, _, _ in
+            guard let r = match?.range else { return }
+            textStorage.addAttribute(
+                .foregroundColor,
+                value: palette.mathColor,
+                range: NSRange(location: baseOffset + r.location, length: r.length)
+            )
         }
 
         // 2. Standard LaTeX commands (\section, \alpha, etc.)
-        standardCommandRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
-            guard let range = match?.range else { return }
-            textStorage.addAttribute(.foregroundColor, value: palette.standardCommandColor, range: range)
+        standardCommandRegex?.enumerateMatches(in: slice, range: sliceFullRange) { match, _, _ in
+            guard let r = match?.range else { return }
+            textStorage.addAttribute(
+                .foregroundColor,
+                value: palette.standardCommandColor,
+                range: NSRange(location: baseOffset + r.location, length: r.length)
+            )
         }
 
         // 3. Environments & packages (\begin{...}, \usepackage{...})
-        envRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
+        envRegex?.enumerateMatches(in: slice, range: sliceFullRange) { match, _, _ in
             guard let match = match else { return }
+            let fullMatchRange = NSRange(location: baseOffset + match.range.location, length: match.range.length)
             textStorage.addAttributes([
                 .foregroundColor: palette.environmentCommandColor,
                 .font: boldFont
-            ], range: match.range)
+            ], range: fullMatchRange)
             if match.numberOfRanges >= 2 {
                 let argRange = match.range(at: 1)
                 if argRange.location != NSNotFound {
-                    textStorage.addAttribute(.foregroundColor, value: palette.environmentArgumentColor, range: argRange)
+                    textStorage.addAttribute(
+                        .foregroundColor,
+                        value: palette.environmentArgumentColor,
+                        range: NSRange(location: baseOffset + argRange.location, length: argRange.length)
+                    )
                 }
             }
         }
 
         // 4. LaTeX3 (expl3 & xparse) commands (\cs_new:Npn, \int_eval:n, \l_tmpa_tl, \NewDocumentCommand)
-        expl3CommandRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
-            guard let range = match?.range else { return }
+        expl3CommandRegex?.enumerateMatches(in: slice, range: sliceFullRange) { match, _, _ in
+            guard let r = match?.range else { return }
             textStorage.addAttributes([
                 .foregroundColor: palette.expl3CommandColor,
                 .font: boldFont
-            ], range: range)
+            ], range: NSRange(location: baseOffset + r.location, length: r.length))
         }
 
         // 5. Macro parameters (#1, ##1)
-        argumentTokenRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
-            guard let range = match?.range else { return }
+        argumentTokenRegex?.enumerateMatches(in: slice, range: sliceFullRange) { match, _, _ in
+            guard let r = match?.range else { return }
             textStorage.addAttributes([
                 .foregroundColor: palette.parameterColor,
                 .font: boldFont
-            ], range: range)
+            ], range: NSRange(location: baseOffset + r.location, length: r.length))
         }
 
         // 6. Comments (% ...) override everything on the rest of the line
-        commentRegex?.enumerateMatches(in: string, range: fullRange) { match, _, _ in
-            guard let range = match?.range else { return }
+        commentRegex?.enumerateMatches(in: slice, range: sliceFullRange) { match, _, _ in
+            guard let r = match?.range else { return }
             textStorage.addAttributes([
                 .foregroundColor: palette.commentColor,
                 .font: baseFont
-            ], range: range)
+            ], range: NSRange(location: baseOffset + r.location, length: r.length))
         }
 
         textStorage.endEditing()
@@ -161,6 +211,76 @@ public final class LineNumberGutterView: NSRulerView {
                 needsDisplay = true
             }
         }
+    }
+
+    public var lineStartOffsets: [Int] = [0]
+
+    public static func computeLineStartOffsets(for nsString: NSString) -> [Int] {
+        let len = nsString.length
+        var starts: [Int] = [0]
+        guard len > 0 else { return starts }
+        starts.reserveCapacity(max(32, len / 48))
+
+        var searchStart = 0
+        while searchStart < len {
+            let found = nsString.range(
+                of: "\n",
+                options: .literal,
+                range: NSRange(location: searchStart, length: len - searchStart)
+            )
+            if found.location == NSNotFound {
+                break
+            }
+            let nextStart = found.location + 1
+            starts.append(nextStart)
+            searchStart = nextStart
+        }
+        return starts
+    }
+
+    public static func applyIncrementalEdit(
+        to lineStarts: inout [Int],
+        editLocation: Int,
+        replacedLength: Int,
+        insertedLength: Int,
+        mightAffectNewlines: Bool,
+        nsString: NSString
+    ) {
+        if mightAffectNewlines || lineStarts.isEmpty {
+            lineStarts = computeLineStartOffsets(for: nsString)
+            return
+        }
+        let delta = insertedLength - replacedLength
+        guard delta != 0 else { return }
+        // Binary search for first line start strictly after editLocation
+        var low = 0
+        var high = lineStarts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if lineStarts[mid] <= editLocation {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        for idx in low..<lineStarts.count {
+            lineStarts[idx] += delta
+        }
+    }
+
+    public static func lineNumber(forUTF16Offset offset: Int, in lineStarts: [Int]) -> Int {
+        guard !lineStarts.isEmpty else { return 1 }
+        var low = 0
+        var high = lineStarts.count - 1
+        while low <= high {
+            let mid = (low + high) / 2
+            if lineStarts[mid] <= offset {
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return max(1, high + 1)
     }
 
     public init(textView: NSTextView) {
@@ -199,14 +319,19 @@ public final class LineNumberGutterView: NSRulerView {
         let nsString = textView.string as NSString
         let textOffset = textView.textContainerInset.height - textView.visibleRect.origin.y
 
-        // Count line number up to visibleCharRange.location
-        var lineNumber = 1
-        var index = 0
-        while index < visibleCharRange.location && index < nsString.length {
-            let lineRange = nsString.lineRange(for: NSRange(location: index, length: 0))
-            index = NSMaxRange(lineRange)
-            if index <= visibleCharRange.location {
-                lineNumber += 1
+        // Resolve line number at visibleCharRange.location in O(log N) via cached UTF-16 line offsets
+        var lineNumber: Int
+        if lineStartOffsets.count > 1 || nsString.length == 0 {
+            lineNumber = Self.lineNumber(forUTF16Offset: visibleCharRange.location, in: lineStartOffsets)
+        } else {
+            lineNumber = 1
+            var index = 0
+            while index < visibleCharRange.location && index < nsString.length {
+                let lineRange = nsString.lineRange(for: NSRange(location: index, length: 0))
+                index = NSMaxRange(lineRange)
+                if index <= visibleCharRange.location {
+                    lineNumber += 1
+                }
             }
         }
 
@@ -574,9 +699,70 @@ public final class LaTeXEditorTextView: NSTextView {
     public var ghostSuffix: String = "" {
         didSet {
             if oldValue != ghostSuffix {
-                needsDisplay = true
+                invalidateActiveLineHighlight()
             }
         }
+    }
+
+    fileprivate var pendingEditedRange: NSRange?
+    fileprivate var pendingReplacedLength: Int = 0
+    fileprivate var pendingInsertedLength: Int = 0
+    fileprivate var pendingEditTouchedNewline: Bool = false
+    private var lastActiveHighlightRect: NSRect = .null
+
+    public override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        let oldHasNewline: Bool = {
+            guard affectedCharRange.length > 0, let storage = self.textStorage else { return false }
+            let ms = storage.mutableString
+            guard NSMaxRange(affectedCharRange) <= ms.length else { return true }
+            return ms.range(of: "\n", options: .literal, range: affectedCharRange).location != NSNotFound ||
+                   ms.range(of: "\r", options: .literal, range: affectedCharRange).location != NSNotFound
+        }()
+        let allowed = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        if allowed {
+            let newLen = (replacementString as NSString?)?.length ?? 0
+            let newHasNewline = (replacementString?.contains("\n") == true) || (replacementString?.contains("\r") == true)
+            let postRange = NSRange(location: max(0, affectedCharRange.location), length: max(0, newLen))
+            if let existing = pendingEditedRange {
+                let minLoc = min(existing.location, postRange.location)
+                let maxEnd = max(NSMaxRange(existing), NSMaxRange(postRange))
+                pendingEditedRange = NSRange(location: minLoc, length: max(0, maxEnd - minLoc))
+                pendingEditTouchedNewline = true
+            } else {
+                pendingEditedRange = postRange
+                pendingReplacedLength = affectedCharRange.length
+                pendingInsertedLength = newLen
+                pendingEditTouchedNewline = oldHasNewline || newHasNewline
+            }
+        }
+        return allowed
+    }
+
+    public func invalidateActiveLineHighlight() {
+        if !lastActiveHighlightRect.isNull {
+            setNeedsDisplay(lastActiveHighlightRect.insetBy(dx: 0, dy: -2))
+        }
+        if let currentRect = computeCurrentActiveLineRect() {
+            lastActiveHighlightRect = currentRect
+            setNeedsDisplay(currentRect.insetBy(dx: 0, dy: -2))
+        } else {
+            lastActiveHighlightRect = .null
+        }
+    }
+
+    private func computeCurrentActiveLineRect() -> NSRect? {
+        let sel = selectedRange()
+        guard sel.length == 0, let layoutManager = self.layoutManager else { return nil }
+        let nsString = self.string as NSString
+        guard sel.location <= nsString.length && nsString.length > 0 else { return nil }
+        let safeCharIdx = min(sel.location, max(0, nsString.length - 1))
+        let glyphIdx = layoutManager.glyphIndexForCharacter(at: safeCharIdx)
+        var lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: nil)
+        guard lineRect.height > 0 else { return nil }
+        lineRect.origin.y += textContainerInset.height
+        lineRect.origin.x = 0
+        lineRect.size.width = bounds.width
+        return lineRect
     }
 
     public override func paste(_ sender: Any?) {
@@ -801,25 +987,14 @@ public final class LaTeXEditorTextView: NSTextView {
         super.drawBackground(in: rect)
 
         // Highlight active cursor line across the editor width when no selection is active
-        let sel = selectedRange()
-        guard sel.length == 0,
-              let layoutManager = self.layoutManager
-        else { return }
-
-        let nsString = self.string as NSString
-        guard sel.location <= nsString.length && nsString.length > 0 else { return }
-
-        let safeCharIdx = min(sel.location, max(0, nsString.length - 1))
-        let glyphIdx = layoutManager.glyphIndexForCharacter(at: safeCharIdx)
-        var lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: nil)
-        if lineRect.height > 0 {
-            lineRect.origin.y += textContainerInset.height
-            lineRect.origin.x = 0
-            lineRect.size.width = bounds.width
-
-            let palette = EditorColorPalette.palette(for: editorTheme)
-            palette.activeLineBackground.setFill()
-            lineRect.intersection(bounds).fill()
+        if let lineRect = computeCurrentActiveLineRect() {
+            lastActiveHighlightRect = lineRect
+            let clipped = lineRect.intersection(rect)
+            if !clipped.isNull && !clipped.isEmpty {
+                let palette = EditorColorPalette.palette(for: editorTheme)
+                palette.activeLineBackground.setFill()
+                clipped.fill()
+            }
         }
     }
 
@@ -1005,6 +1180,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
 
         let textStorage = NSTextStorage()
         let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = true
         textStorage.addLayoutManager(layoutManager)
 
         let textContainer = NSTextContainer(containerSize: NSSize(width: scrollView.contentSize.width, height: CGFloat.greatestFiniteMagnitude))
@@ -1058,6 +1234,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         applyTheme(to: scrollView, textView: textView, gutter: gutter)
 
         textView.string = text
+        context.coordinator.refreshCachedLineStartOffsets(for: text as NSString)
         LaTeXSyntaxHighlighter.shared.highlight(
             textStorage: textStorage,
             fontSize: fontSize,
@@ -1147,9 +1324,12 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                     return NSValue(range: NSRange(location: clampedLoc, length: clampedLen))
                 }
                 textView.string = text
+                textView.pendingEditedRange = nil
             } else {
                 adjustedRanges = selectedRanges
             }
+            context.coordinator.refreshCachedLineStartOffsets(for: text as NSString)
+            context.coordinator.invalidateOverlayCache()
             LaTeXSyntaxHighlighter.shared.highlight(
                 textStorage: textStorage,
                 fontSize: fontSize,
@@ -1209,8 +1389,32 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         var lastHandledReplacementID: UUID?
         var lastHandledFocusRangeID: UUID?
 
+        var cachedLineStartOffsets: [Int] = [0]
+        private var lastReportedCursorLine: Int = -1
+        private var lastReportedSelectionLoc: Int = -1
+        private var lastReportedSelectionLen: Int = -1
+
+        private var hasAppliedOverlayState = false
+        private var lastAppliedIssues: [SpellingIssue] = []
+        private var lastActiveSpellingRange: NSRange?
+        private var lastAppliedFindMatches: [EditorFindMatch] = []
+        private var lastActiveFindIndex: Int?
+        private var lastOverlayIsLight: Bool = true
+        private var hasAppliedDiagnostics = false
+        private var lastAppliedDiagnostics: [LaTeXDiagnostic] = []
+
         let popupController = AutoCompletePopupController()
         var activeQuery: CompletionQueryContext?
+
+        func refreshCachedLineStartOffsets(for nsString: NSString) {
+            let offsets = LineNumberGutterView.computeLineStartOffsets(for: nsString)
+            cachedLineStartOffsets = offsets
+            gutterView?.lineStartOffsets = offsets
+        }
+
+        func invalidateOverlayCache() {
+            hasAppliedOverlayState = false
+        }
 
         override init() {
             fatalError("Use init(_:)")
@@ -1232,25 +1436,47 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         public func textDidChange(_ notification: Notification) {
             guard let textView = textView, let textStorage = textView.textStorage else { return }
             isEditingText = true
-            let newString = textView.string
-            parent.text = newString
+            let editedRange = textView.pendingEditedRange ?? textView.selectedRange()
+            let replacedLen = textView.pendingReplacedLength
+            let insertedLen = textView.pendingInsertedLength
+            let touchedNewline = textView.pendingEditTouchedNewline
+            textView.pendingEditedRange = nil
+            textView.pendingReplacedLength = 0
+            textView.pendingInsertedLength = 0
+            textView.pendingEditTouchedNewline = false
+
+            let previousLineCount = cachedLineStartOffsets.count
+            LineNumberGutterView.applyIncrementalEdit(
+                to: &cachedLineStartOffsets,
+                editLocation: editedRange.location,
+                replacedLength: replacedLen,
+                insertedLength: insertedLen,
+                mightAffectNewlines: touchedNewline,
+                nsString: textStorage.mutableString
+            )
+            gutterView?.lineStartOffsets = cachedLineStartOffsets
+
             LaTeXSyntaxHighlighter.shared.highlight(
                 textStorage: textStorage,
                 fontSize: parent.fontSize,
                 fontName: parent.fontName,
                 theme: parent.editorTheme,
-                lightBackground: parent.editorTheme.isLight
+                lightBackground: parent.editorTheme.isLight,
+                targetRange: editedRange
             )
+            parent.text = textView.string
             updateCursorLine()
             refreshAutoComplete()
-            textView.needsDisplay = true
-            gutterView?.needsDisplay = true
+            textView.invalidateActiveLineHighlight()
+            if cachedLineStartOffsets.count != previousLineCount {
+                gutterView?.needsDisplay = true
+            }
             isEditingText = false
         }
 
         public func textViewDidChangeSelection(_ notification: Notification) {
             updateCursorLine()
-            textView?.needsDisplay = true
+            textView?.invalidateActiveLineHighlight()
             if !isEditingText {
                 // Hide autocomplete when user clicks elsewhere or moves cursor outside active token
                 refreshAutoComplete(onlyUpdateIfAlreadyVisible: true)
@@ -1294,15 +1520,17 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         }
 
         private func refreshAutoComplete(onlyUpdateIfAlreadyVisible: Bool = false) {
-            guard let textView = textView else { return }
+            guard let textView = textView, let textStorage = textView.textStorage else { return }
             let sel = textView.selectedRange()
             guard sel.length == 0 else {
                 dismissAutoComplete()
                 return
             }
 
-            let source = textView.string
-            guard let query = LaTeXAutoCompleteEngine.extractQuery(in: source, cursorLocation: sel.location) else {
+            guard let query = LaTeXAutoCompleteEngine.extractQuery(
+                inNSString: textStorage.mutableString,
+                cursorLocation: sel.location
+            ) else {
                 dismissAutoComplete()
                 return
             }
@@ -1313,7 +1541,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
 
             let suggestions = LaTeXAutoCompleteEngine.suggestions(
                 for: query,
-                in: source,
+                in: textView.string,
                 customFonts: parent.customFonts,
                 bibEntries: parent.bibEntries
             )
@@ -1389,20 +1617,25 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                 isEditingText = true
                 textStorage.replaceCharacters(in: query.replacementRange, with: cleanText)
                 textView.didChangeText()
+                textView.pendingEditedRange = nil
 
                 let newCursorLocation = query.replacementRange.location + cursorOffset
                 textView.setSelectedRange(NSRange(location: newCursorLocation, length: 0))
 
-                parent.text = textView.string
+                let updatedText = textView.string
+                refreshCachedLineStartOffsets(for: updatedText as NSString)
+                let highlightSpan = NSRange(location: query.replacementRange.location, length: (cleanText as NSString).length)
                 LaTeXSyntaxHighlighter.shared.highlight(
                     textStorage: textStorage,
                     fontSize: parent.fontSize,
                     fontName: parent.fontName,
                     theme: parent.editorTheme,
-                    lightBackground: parent.editorTheme.isLight
+                    lightBackground: parent.editorTheme.isLight,
+                    targetRange: highlightSpan
                 )
+                parent.text = updatedText
                 updateCursorLine()
-                textView.needsDisplay = true
+                textView.invalidateActiveLineHighlight()
                 gutterView?.needsDisplay = true
                 isEditingText = false
             }
@@ -1426,24 +1659,35 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         }
 
         private func updateCursorLine() {
-            guard let textView = textView else { return }
+            guard let textView = textView, let textStorage = textView.textStorage else { return }
             let selectedRange = textView.selectedRange()
-            let nsString = textView.string as NSString
+            let nsString: NSString = textStorage.mutableString
             let safeLoc = min(selectedRange.location, nsString.length)
             let safeLen = min(selectedRange.length, max(0, nsString.length - safeLoc))
+
+            let line = LineNumberGutterView.lineNumber(forUTF16Offset: safeLoc, in: cachedLineStartOffsets)
+            gutterView?.currentCursorLine = line
+
+            let lineChanged = (line != lastReportedCursorLine)
+            let selectionChanged = (safeLoc != lastReportedSelectionLoc) || (safeLen != lastReportedSelectionLen)
+            guard lineChanged || selectionChanged else { return }
+
+            lastReportedCursorLine = line
+            lastReportedSelectionLoc = safeLoc
+            lastReportedSelectionLen = safeLen
+
             let selectedSubstring = safeLen > 0
                 ? nsString.substring(with: NSRange(location: safeLoc, length: safeLen))
                 : ""
-            let prefix = nsString.substring(to: safeLoc)
-            let line = prefix.components(separatedBy: .newlines).count
             let callback = parent.onSelectionContextChange
             DispatchQueue.main.async {
-                if self.parent.cursorLine != line {
+                if lineChanged, self.parent.cursorLine != line {
                     self.parent.cursorLine = line
                 }
-                callback?(selectedSubstring, safeLoc)
+                if selectionChanged {
+                    callback?(selectedSubstring, safeLoc)
+                }
             }
-            gutterView?.currentCursorLine = line
         }
 
         func applyUndoableReplacement(_ request: EditorReplacementRequest, expectedFinalText: String) {
@@ -1466,13 +1710,18 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
             }
             textView.didChangeText()
             textView.undoManager?.endUndoGrouping()
+            let affectedSpan = textView.pendingEditedRange
+            textView.pendingEditedRange = nil
 
+            refreshCachedLineStartOffsets(for: textView.string as NSString)
+            invalidateOverlayCache()
             LaTeXSyntaxHighlighter.shared.highlight(
                 textStorage: textStorage,
                 fontSize: parent.fontSize,
                 fontName: parent.fontName,
                 theme: parent.editorTheme,
-                lightBackground: parent.editorTheme.isLight
+                lightBackground: parent.editorTheme.isLight,
+                targetRange: request.items.count == 1 ? affectedSpan : nil
             )
 
             let updatedLength = (textView.string as NSString).length
@@ -1483,7 +1732,7 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                 textView.scrollRangeToVisible(selectAfter)
             }
             updateCursorLine()
-            textView.needsDisplay = true
+            textView.invalidateActiveLineHighlight()
             gutterView?.needsDisplay = true
             isEditingText = false
         }
@@ -1513,6 +1762,23 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
         ) {
             guard let textView = textView,
                   let layoutManager = textView.layoutManager else { return }
+
+            if hasAppliedOverlayState,
+               issues == lastAppliedIssues,
+               activeSpellingRange == lastActiveSpellingRange,
+               findMatches == lastAppliedFindMatches,
+               activeFindIndex == lastActiveFindIndex,
+               isLightTheme == lastOverlayIsLight {
+                return
+            }
+
+            hasAppliedOverlayState = true
+            lastAppliedIssues = issues
+            lastActiveSpellingRange = activeSpellingRange
+            lastAppliedFindMatches = findMatches
+            lastActiveFindIndex = activeFindIndex
+            lastOverlayIsLight = isLightTheme
+
             let length = (textView.string as NSString).length
             let fullRange = NSRange(location: 0, length: length)
             if length > 0 {
@@ -1569,29 +1835,40 @@ public struct LaTeXCodeEditorView: NSViewRepresentable {
                 isEditingText = true
                 textStorage.replaceCharacters(in: safeRange, with: request.text)
                 textView.didChangeText()
+                textView.pendingEditedRange = nil
 
                 let insertedLength = (request.text as NSString).length
                 let newLength = (textView.string as NSString).length
                 let targetCaret = max(0, min(newLength, safeRange.location + insertedLength - request.cursorBacktrackOffset))
                 textView.setSelectedRange(NSRange(location: targetCaret, length: 0))
 
-                parent.text = textView.string
+                let updatedText = textView.string
+                refreshCachedLineStartOffsets(for: updatedText as NSString)
+                let highlightSpan = NSRange(location: safeRange.location, length: insertedLength)
                 LaTeXSyntaxHighlighter.shared.highlight(
                     textStorage: textStorage,
                     fontSize: parent.fontSize,
                     fontName: parent.fontName,
                     theme: parent.editorTheme,
-                    lightBackground: parent.editorTheme.isLight
+                    lightBackground: parent.editorTheme.isLight,
+                    targetRange: highlightSpan
                 )
+                parent.text = updatedText
                 updateCursorLine()
                 textView.scrollRangeToVisible(NSRange(location: targetCaret, length: 0))
-                textView.needsDisplay = true
+                textView.invalidateActiveLineHighlight()
                 gutterView?.needsDisplay = true
                 isEditingText = false
             }
         }
 
         func updateDiagnostics(_ diagnostics: [LaTeXDiagnostic]) {
+            if hasAppliedDiagnostics && diagnostics == lastAppliedDiagnostics {
+                return
+            }
+            hasAppliedDiagnostics = true
+            lastAppliedDiagnostics = diagnostics
+
             var map: [Int: DiagnosticSeverity] = [:]
             for diag in diagnostics {
                 guard let line = diag.line else { continue }

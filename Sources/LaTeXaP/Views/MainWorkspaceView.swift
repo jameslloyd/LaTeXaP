@@ -2182,11 +2182,7 @@ public struct DiagnosticsDrawerView: View {
     @FocusState private var isDiagnosticsListFocused: Bool
 
     public var body: some View {
-        let contextAnalysis = ContextSuggestionsEngine.analyze(
-            source: viewModel.sourceText,
-            cursorLine: viewModel.cursorLine,
-            diagnostics: viewModel.diagnostics
-        )
+        let contextAnalysis = viewModel.contextAnalysis
         let preflightIssueCount = viewModel.preflightReport.items.filter { $0.severity != .pass }.count
 
         VStack(spacing: 0) {

@@ -44,6 +44,28 @@ public struct CompletionQueryContext: Equatable, Sendable {
 }
 
 public enum LaTeXAutoCompleteEngine {
+    private static let unescapedCommentRegex = try? NSRegularExpression(pattern: #"(?<!\\)%"#)
+    private static let fontBraceQueryRegex = try? NSRegularExpression(
+        pattern: #"\\(?:setmainfont|setsansfont|setmonofont)(?:\[[^\]]*\])?\{([a-zA-Z0-9_ .:-]*)$|\\newfontfamily\s*(?:\{?\\[a-zA-Z@]+\}?)\s*(?:\[[^\]]*\])?\{([a-zA-Z0-9_ .:-]*)$"#
+    )
+    private static let commandBraceQueryRegex = try? NSRegularExpression(
+        pattern: #"\\(begin|end|usepackage|cite|citep|citet|parencite|textcite|autocite|footcite|ref|eqref|cref|Cref)(?:\[[^\]]*\])*\{([a-zA-Z0-9_*:.-]*)$"#
+    )
+    private static let slashCommandQueryRegex = try? NSRegularExpression(
+        pattern: #"\\[a-zA-Z@_][a-zA-Z0-9_@:]*$"#
+    )
+    private static let xparseDefRegex = try? NSRegularExpression(
+        pattern: #"\\(?:New|Provide|Declare|Renew|NewExpandable)DocumentCommand\s*\{?(\\[a-zA-Z0-9_@]+)\}?\s*\{([^}]*)\}"#
+    )
+    private static let letAliasDefRegex = try? NSRegularExpression(
+        pattern: #"\\let\s*\{?(\\[a-zA-Z@]+)\}?\s*=?\s*\{?(\\[a-zA-Z@]+)\}?"#
+    )
+    private static let expl3DefRegex = try? NSRegularExpression(
+        pattern: #"\\(?:cs_new(?:_protected)?:\w+|tl_new:N|int_new:N|fp_new:N|seq_new:N|clist_new:N|bool_new:N|prop_new:N)\s*\{?(\\[a-zA-Z0-9_@:]+)\}?"#
+    )
+    private static let userEnvDefRegex = try? NSRegularExpression(
+        pattern: #"\\(?:NewDocumentEnvironment|DeclareDocumentEnvironment|newtheorem)\s*\{([^}]+)\}"#
+    )
     public static let builtInItems: [LaTeXCompletionItem] = [
         // --- LaTeX3 / xparse ---
         LaTeXCompletionItem(
@@ -882,33 +904,47 @@ public enum LaTeXAutoCompleteEngine {
 
     /// Inspects the line up to `cursorLocation` to determine if an autocomplete query is active.
     public static func extractQuery(in source: String, cursorLocation: Int) -> CompletionQueryContext? {
-        let nsString = source as NSString
+        extractQuery(inNSString: source as NSString, cursorLocation: cursorLocation)
+    }
+
+    /// Zero-copy `NSString` overload used directly on `NSTextStorage.string` during live typing.
+    public static func extractQuery(inNSString nsString: NSString, cursorLocation: Int) -> CompletionQueryContext? {
         guard cursorLocation > 0, cursorLocation <= nsString.length else { return nil }
 
         let lineRange = nsString.lineRange(for: NSRange(location: cursorLocation, length: 0))
         let prefixLength = cursorLocation - lineRange.location
         guard prefixLength > 0 else { return nil }
 
-        let linePrefix = nsString.substring(with: NSRange(location: lineRange.location, length: prefixLength))
+        // Fast-exit in O(1) when typing ordinary prose: every autocomplete trigger requires a `\`
+        // within the last 180 UTF-16 code units before the caret.
+        let tailWindow = min(prefixLength, 180)
+        let tailStart = cursorLocation - tailWindow
+        let tail = nsString.substring(with: NSRange(location: tailStart, length: tailWindow))
+        guard tail.contains("\\") else { return nil }
 
-        // Ignore if cursor is inside a comment on the current line
-        if let commentRange = linePrefix.range(of: #"(?<!\\)%"#, options: .regularExpression) {
-            if commentRange.lowerBound < linePrefix.endIndex {
+        let linePrefix = tailWindow == prefixLength
+            ? tail
+            : nsString.substring(with: NSRange(location: lineRange.location, length: prefixLength))
+
+        // Ignore if cursor is inside a `%` comment on the current line
+        if linePrefix.contains("%"),
+           let commentRegex = unescapedCommentRegex {
+            let nsPrefix = linePrefix as NSString
+            if commentRegex.firstMatch(in: linePrefix, range: NSRange(location: 0, length: nsPrefix.length)) != nil {
                 return nil
             }
         }
 
+        let nsTail = tail as NSString
+        let tailFullRange = NSRange(location: 0, length: nsTail.length)
+
         // Case 0: Cursor is inside \setmainfont{prefix, \setsansfont{prefix, \setmonofont{prefix, or \newfontfamily{\cmd}{prefix
-        if let fontBraceMatch = linePrefix.range(
-            of: #"\\(?:setmainfont|setsansfont|setmonofont)(?:\[[^\]]*\])?\{([a-zA-Z0-9_ .:-]*)$|\\newfontfamily\s*(?:\{?\\[a-zA-Z@]+\}?)\s*(?:\[[^\]]*\])?\{([a-zA-Z0-9_ .:-]*)$"#,
-            options: .regularExpression
-        ) {
-            let matchedSub = String(linePrefix[fontBraceMatch])
+        if let fontMatch = fontBraceQueryRegex?.firstMatch(in: tail, range: tailFullRange) {
+            let matchedSub = nsTail.substring(with: fontMatch.range)
             if let openBraceIdx = matchedSub.lastIndex(of: "{") {
                 let argPrefix = String(matchedSub[matchedSub.index(after: openBraceIdx)...])
-                let argOffset = matchedSub.distance(from: matchedSub.startIndex, to: matchedSub.index(after: openBraceIdx))
-                let matchOffset = linePrefix.distance(from: linePrefix.startIndex, to: fontBraceMatch.lowerBound)
-                let replaceStart = lineRange.location + matchOffset + argOffset
+                let argUTF16Offset = (String(matchedSub[...openBraceIdx]) as NSString).length
+                let replaceStart = tailStart + fontMatch.range.location + argUTF16Offset
                 let replaceLen = cursorLocation - replaceStart
                 return CompletionQueryContext(
                     replacementRange: NSRange(location: replaceStart, length: replaceLen),
@@ -919,11 +955,8 @@ public enum LaTeXAutoCompleteEngine {
         }
 
         // Case 1: Cursor is inside \begin{prefix, \end{prefix, \usepackage{prefix, \cite{prefix, or \ref{prefix
-        if let braceMatch = linePrefix.range(
-            of: #"\\(begin|end|usepackage|cite|citep|citet|parencite|textcite|autocite|footcite|ref|eqref|cref|Cref)(?:\[[^\]]*\])*\{([a-zA-Z0-9_*:.-]*)$"#,
-            options: .regularExpression
-        ) {
-            let matchedSub = String(linePrefix[braceMatch])
+        if let braceMatch = commandBraceQueryRegex?.firstMatch(in: tail, range: tailFullRange) {
+            let matchedSub = nsTail.substring(with: braceMatch.range)
             if let openBraceIdx = matchedSub.lastIndex(of: "{") {
                 let argPrefix = String(matchedSub[matchedSub.index(after: openBraceIdx)...])
                 let cmdPart = String(matchedSub[..<openBraceIdx])
@@ -934,10 +967,8 @@ public enum LaTeXAutoCompleteEngine {
                 else if cmdPart.contains("cite") { cmdName = "cite" }
                 else { cmdName = "ref" }
 
-                // For \begin{...}, replace from the `\` of `\begin{...` so we can expand the entire `\begin{env}...\end{env}`
                 if cmdName == "begin" {
-                    let matchOffset = linePrefix.distance(from: linePrefix.startIndex, to: braceMatch.lowerBound)
-                    let replaceStart = lineRange.location + matchOffset
+                    let replaceStart = tailStart + braceMatch.range.location
                     let replaceLen = cursorLocation - replaceStart
                     return CompletionQueryContext(
                         replacementRange: NSRange(location: replaceStart, length: replaceLen),
@@ -945,9 +976,8 @@ public enum LaTeXAutoCompleteEngine {
                         enclosingCommand: "begin"
                     )
                 } else {
-                    let argOffset = matchedSub.distance(from: matchedSub.startIndex, to: matchedSub.index(after: openBraceIdx))
-                    let matchOffset = linePrefix.distance(from: linePrefix.startIndex, to: braceMatch.lowerBound)
-                    let replaceStart = lineRange.location + matchOffset + argOffset
+                    let argUTF16Offset = (String(matchedSub[...openBraceIdx]) as NSString).length
+                    let replaceStart = tailStart + braceMatch.range.location + argUTF16Offset
                     let replaceLen = cursorLocation - replaceStart
                     return CompletionQueryContext(
                         replacementRange: NSRange(location: replaceStart, length: replaceLen),
@@ -959,14 +989,9 @@ public enum LaTeXAutoCompleteEngine {
         }
 
         // Case 2: Standard or expl3 command token starting with `\`
-        // Matches e.g. `\`, `\sec`, `\NewDoc`, `\int_eval:n`, `\l_my_tl`
-        if let cmdMatch = linePrefix.range(
-            of: #"\\[a-zA-Z@_][a-zA-Z0-9_@:]*$"#,
-            options: .regularExpression
-        ) {
-            let token = String(linePrefix[cmdMatch])
-            let matchOffset = linePrefix.distance(from: linePrefix.startIndex, to: cmdMatch.lowerBound)
-            let replaceStart = lineRange.location + matchOffset
+        if let cmdMatch = slashCommandQueryRegex?.firstMatch(in: tail, range: tailFullRange) {
+            let token = nsTail.substring(with: cmdMatch.range)
+            let replaceStart = tailStart + cmdMatch.range.location
             let replaceLen = cursorLocation - replaceStart
             return CompletionQueryContext(
                 replacementRange: NSRange(location: replaceStart, length: replaceLen),
@@ -1161,13 +1186,12 @@ public enum LaTeXAutoCompleteEngine {
     /// Scans the active document for user-defined `\NewDocumentCommand`, `\cs_new`, `\tl_new:N`, etc.
     public static func extractDocumentDefinedCommands(from source: String) -> [LaTeXCompletionItem] {
         var results: [LaTeXCompletionItem] = []
+        let ns = source as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
 
         // 1. xparse commands: \NewDocumentCommand{\foo}{ m O{default} }
-        if let xparseRegex = try? NSRegularExpression(
-            pattern: #"\\(?:New|Provide|Declare|Renew|NewExpandable)DocumentCommand\s*\{?(\\[a-zA-Z0-9_@]+)\}?\s*\{([^}]*)\}"#
-        ) {
-            let ns = source as NSString
-            let matches = xparseRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+        if source.contains("DocumentCommand"), let xparseRegex = xparseDefRegex {
+            let matches = xparseRegex.matches(in: source, range: fullRange)
             for m in matches where m.numberOfRanges >= 3 {
                 let cmd = ns.substring(with: m.range(at: 1))
                 let argSpec = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1194,11 +1218,8 @@ public enum LaTeXAutoCompleteEngine {
         }
 
         // 1b. \let aliases: \let\aliasCmd\targetCmd
-        if let letRegex = try? NSRegularExpression(
-            pattern: #"\\let\s*\{?(\\[a-zA-Z@]+)\}?\s*=?\s*\{?(\\[a-zA-Z@]+)\}?"#
-        ) {
-            let ns = source as NSString
-            let matches = letRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+        if source.contains("\\let"), let letRegex = letAliasDefRegex {
+            let matches = letRegex.matches(in: source, range: fullRange)
             for m in matches where m.numberOfRanges >= 3 {
                 let aliasCmd = ns.substring(with: m.range(at: 1))
                 let targetCmd = ns.substring(with: m.range(at: 2))
@@ -1217,11 +1238,8 @@ public enum LaTeXAutoCompleteEngine {
         }
 
         // 2. expl3 functions & variables: \cs_new:Npn \my_func:n, \tl_new:N \l_my_tl, \seq_new:N \l_my_seq, etc.
-        if let expl3DefRegex = try? NSRegularExpression(
-            pattern: #"\\(?:cs_new(?:_protected)?:\w+|tl_new:N|int_new:N|fp_new:N|seq_new:N|clist_new:N|bool_new:N|prop_new:N)\s*\{?(\\[a-zA-Z0-9_@:]+)\}?"#
-        ) {
-            let ns = source as NSString
-            let matches = expl3DefRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+        if source.contains("_new"), let expl3Regex = expl3DefRegex {
+            let matches = expl3Regex.matches(in: source, range: fullRange)
             for m in matches where m.numberOfRanges >= 2 {
                 let symbol = ns.substring(with: m.range(at: 1))
                 let hasBraceArg = symbol.hasSuffix(":n") || symbol.hasSuffix(":nn") || symbol.hasSuffix(":Nn")
@@ -1243,14 +1261,14 @@ public enum LaTeXAutoCompleteEngine {
     }
 
     public static func extractUserEnvironments(from source: String) -> [String] {
+        guard source.contains("Environment") || source.contains("\\newtheorem"),
+              let regex = userEnvDefRegex else {
+            return []
+        }
         var envs: [String] = []
-        if let regex = try? NSRegularExpression(
-            pattern: #"\\(?:NewDocumentEnvironment|DeclareDocumentEnvironment|newtheorem)\s*\{([^}]+)\}"#
-        ) {
-            let ns = source as NSString
-            for m in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
-                envs.append(ns.substring(with: m.range(at: 1)))
-            }
+        let ns = source as NSString
+        for m in regex.matches(in: source, range: NSRange(location: 0, length: ns.length)) where m.numberOfRanges >= 2 {
+            envs.append(ns.substring(with: m.range(at: 1)))
         }
         return envs
     }

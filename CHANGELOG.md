@@ -8,6 +8,18 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.5.1] — 2026-12-20
+
+### Fixed & Improved
+- **Large-Document Editor Typing Performance & 120 Hz Keystroke Responsiveness (macOS)**:
+  - Upgraded `LaTeXSyntaxHighlighter.highlight` (`LaTeXCodeEditorView.swift`) to perform **paragraph-scoped incremental syntax highlighting** directly over `NSTextStorage.mutableString` (eliminating full-buffer Swift `String` bridging copies and full-document `NSLayoutManager` glyph invalidation on every keystroke), added `NSFont` pair caching, and enabled `NSLayoutManager.allowsNonContiguousLayout = true`.
+  - Replaced O(N) newline/substring counting and full-editor redraws with an incremental delta-maintained UTF-16 `lineStartOffsets` table + O(log N) binary search, surgical active-line dirty rectangles (`invalidateActiveLineHighlight()`), and differential caching on `updateEditorTemporaryOverlays` and `updateDiagnostics`.
+  - Precompiled all 19 regular expressions in `LaTeXSpellCheckService`, added a thread-safe in-memory `AppleSpell` guess cache (`cachedGuessesByLangWord`) to eliminate repeated synchronous XPC IPC round-trips, and moved live spellcheck scans (`LaTeXSpellCheckService.scan`), outline/bibliography/label parsing, and `DiagnosticsDrawerView` context analysis off `@MainActor` into a single 250 ms `Task.detached` background pass with equality-guarded `@Published` updates.
+  - Added an O(1) 180-char tail `\` fast-exit and precompiled static regexes in `LaTeXAutoCompleteEngine.extractQuery` so typing prose in long 1,300+ character paragraphs skips regex evaluation entirely.
+- Bumped application version to `0.5.1` (Build `18`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.5.1-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.5.0] — 2026-12-20
 
 ### Added & Improved

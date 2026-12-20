@@ -13,7 +13,7 @@ public final class DocumentViewModel: ObservableObject {
                 refreshDerivedMetadata(immediateHeavyAnalysis: false)
                 if activeEditorTarget == .tex, !findQuery.isEmpty,
                    (editorBarMode == .find || editorBarMode == .findAndReplace) {
-                    recomputeFindMatches(preserveActiveLocation: true)
+                    scheduleDebouncedFindMatchesRecompute()
                 }
                 if autoCompileEnabled, !isInGitConflictState {
                     scheduleDebouncedCompilation()
@@ -31,6 +31,7 @@ public final class DocumentViewModel: ObservableObject {
         didSet {
             if cursorLine != oldValue {
                 handleCursorLineChanged(to: cursorLine)
+                scheduleDebouncedContextAnalysis()
             }
         }
     }
@@ -160,7 +161,7 @@ public final class DocumentViewModel: ObservableObject {
                 refreshDerivedMetadata(immediateHeavyAnalysis: false)
                 if activeEditorTarget == .bib, !findQuery.isEmpty,
                    (editorBarMode == .find || editorBarMode == .findAndReplace) {
-                    recomputeFindMatches(preserveActiveLocation: true)
+                    scheduleDebouncedFindMatchesRecompute()
                 }
                 if autoCompileEnabled, !isInGitConflictState {
                     scheduleDebouncedCompilation()
@@ -199,6 +200,7 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var rubricTargets: RubricTargetConfig = RubricTargetConfig()
     @Published public var preflightReport: AcademicPreflightReport = .empty
     @Published public var demystifiedDiagnostics: [DemystifiedDiagnostic] = []
+    @Published public private(set) var contextAnalysis: ContextAnalysisSnapshot = ContextAnalysisSnapshot()
 
     // MARK: - Find & Replace, UK English Spellcheck & Cursor-Accurate Insertion
     @Published public var editorBarMode: EditorBarMode? = nil {
@@ -237,8 +239,8 @@ public final class DocumentViewModel: ObservableObject {
     @Published public var findErrorMessage: String? = nil
     @Published public var findStatusMessage: String? = nil
     @Published public var focusFindFieldTrigger: Int = 0
-    @Published public var currentEditorSelectionText: String = ""
-    @Published public var currentEditorSelectionLocation: Int = 0
+    public var currentEditorSelectionText: String = ""
+    public var currentEditorSelectionLocation: Int = 0
     @Published public var pendingEditorReplacement: EditorReplacementRequest?
     @Published public var pendingEditorFocusRange: EditorFocusRangeRequest?
 
@@ -360,6 +362,8 @@ public final class DocumentViewModel: ObservableObject {
     public let tempFiguresDirectory: URL
     private var debounceTask: Task<Void, Never>?
     private var metadataDebounceTask: Task<Void, Never>?
+    private var findDebounceTask: Task<Void, Never>?
+    private var contextAnalysisDebounceTask: Task<Void, Never>?
     private var autoForwardSyncTask: Task<Void, Never>?
     private var commitSuggestionTask: Task<Void, Never>?
     private var modelInstallTask: Task<Void, Never>?
@@ -506,6 +510,8 @@ public final class DocumentViewModel: ObservableObject {
 
     deinit {
         metadataDebounceTask?.cancel()
+        findDebounceTask?.cancel()
+        contextAnalysisDebounceTask?.cancel()
         autoForwardSyncTask?.cancel()
         commitSuggestionTask?.cancel()
         modelInstallTask?.cancel()
@@ -622,64 +628,156 @@ public final class DocumentViewModel: ObservableObject {
         }
     }
 
-    private func refreshDerivedMetadata(immediateHeavyAnalysis: Bool = true) {
-        outlineItems = OutlineParser.parse(source: sourceText)
-        bibEntries = BibliographyService.extractEntries(fromSource: sourceText, bibFileContent: managedBibContent)
-        documentLabels = BibliographyService.extractLabels(from: sourceText)
-        isBlindReviewEnabled = sourceText.contains("\\linenumbers")
-        isDoubleSpacedEnabled = sourceText.contains("\\doublespacing")
-        isEmphAliasToTextitEnabled = Self.containsEmphToTextitAlias(in: sourceText)
+    private func scheduleDebouncedFindMatchesRecompute() {
+        findDebounceTask?.cancel()
+        findDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 110_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.recomputeFindMatches(preserveActiveLocation: true)
+        }
+    }
 
+    private func scheduleDebouncedContextAnalysis() {
+        guard showConsoleDrawer else { return }
+        contextAnalysisDebounceTask?.cancel()
+        let sourceSnapshot = sourceText
+        let lineSnapshot = cursorLine
+        let diagsSnapshot = diagnostics
+        contextAnalysisDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            guard !Task.isCancelled else { return }
+            let computed = await Task.detached(priority: .utility) {
+                let res = ContextSuggestionsEngine.analyze(
+                    source: sourceSnapshot,
+                    cursorLine: lineSnapshot,
+                    diagnostics: diagsSnapshot
+                )
+                return ContextAnalysisSnapshot(contextBadge: res.contextBadge, items: res.items)
+            }.value
+            guard !Task.isCancelled, let self, self.sourceText == sourceSnapshot else { return }
+            if self.contextAnalysis != computed {
+                self.contextAnalysis = computed
+            }
+        }
+    }
+
+    private func syncLightweightMetadataSynchronously() {
+        let newOutline = OutlineParser.parse(source: sourceText)
+        if outlineItems != newOutline { outlineItems = newOutline }
+
+        let newBibs = BibliographyService.extractEntries(fromSource: sourceText, bibFileContent: managedBibContent)
+        if bibEntries != newBibs { bibEntries = newBibs }
+
+        let newLabels = BibliographyService.extractLabels(from: sourceText)
+        if documentLabels != newLabels { documentLabels = newLabels }
+
+        let newBlind = sourceText.contains("\\linenumbers")
+        if isBlindReviewEnabled != newBlind { isBlindReviewEnabled = newBlind }
+
+        let newDouble = sourceText.contains("\\doublespacing")
+        if isDoubleSpacedEnabled != newDouble { isDoubleSpacedEnabled = newDouble }
+
+        let newAlias = Self.containsEmphToTextitAlias(in: sourceText)
+        if isEmphAliasToTextitEnabled != newAlias { isEmphAliasToTextitEnabled = newAlias }
+    }
+
+    private func refreshDerivedMetadata(immediateHeavyAnalysis: Bool = true) {
         metadataDebounceTask?.cancel()
         if immediateHeavyAnalysis {
+            syncLightweightMetadataSynchronously()
             applyHeavyDerivedMetadataSynchronously()
         } else {
             let sourceSnapshot = sourceText
-            let bibSnapshot = bibEntries
+            let bibContentSnapshot = managedBibContent
+            let cursorLineSnapshot = cursorLine
             let compilerDiagsSnapshot = lastCompilerDiagnostics
             let pageCountSnapshot = lastRenderedPageCount
             let docDirSnapshot = currentFileURL?.deletingLastPathComponent()
             let tempFigsSnapshot = tempFiguresDirectory
             let rubricSnapshot = rubricTargets
+            let spellEnabledSnapshot = proseSpellCheckEnabled
+            let spellLangSnapshot = spellCheckLanguage
+            let ignoredSnapshot = ignoredSpellingWords
+            let learnedSnapshot = learnedSpellingWords
 
             metadataDebounceTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 220_000_000) // 220ms debounce keeps editor & PDFKit at 120Hz
+                try? await Task.sleep(nanoseconds: 250_000_000) // 250ms debounce keeps editor typing locked at 120Hz
                 guard !Task.isCancelled else { return }
 
                 let computed = await Task.detached(priority: .utility) {
+                    let outline = OutlineParser.parse(source: sourceSnapshot)
+                    let bibs = BibliographyService.extractEntries(fromSource: sourceSnapshot, bibFileContent: bibContentSnapshot)
+                    let labels = BibliographyService.extractLabels(from: sourceSnapshot)
+                    let blind = sourceSnapshot.contains("\\linenumbers")
+                    let doubleSpaced = sourceSnapshot.contains("\\doublespacing")
+                    let emphAlias = DocumentViewModel.containsEmphToTextitAlias(in: sourceSnapshot)
+
                     let docStats = Expl3Linter.computeStatistics(source: sourceSnapshot)
                     let lintWarnings = Expl3Linter.lint(source: sourceSnapshot)
                     let combinedDiags = compilerDiagsSnapshot + lintWarnings
                     let demystified = ContextSuggestionsEngine.demystify(diagnostics: combinedDiags, source: sourceSnapshot)
+                    let ctxRaw = ContextSuggestionsEngine.analyze(
+                        source: sourceSnapshot,
+                        cursorLine: cursorLineSnapshot,
+                        diagnostics: combinedDiags
+                    )
+                    let ctxSnapshot = ContextAnalysisSnapshot(contextBadge: ctxRaw.contextBadge, items: ctxRaw.items)
                     let acadStats = Expl3Linter.computeAcademicStatistics(
                         source: sourceSnapshot,
-                        bibEntries: bibSnapshot,
+                        bibEntries: bibs,
                         pageCount: pageCountSnapshot
                     )
                     let preflight = AcademicPreflightService.analyze(
                         source: sourceSnapshot,
-                        bibEntries: bibSnapshot,
+                        bibEntries: bibs,
                         diagnostics: combinedDiags,
                         documentDirectory: docDirSnapshot,
                         tempFiguresDirectory: tempFigsSnapshot,
                         stats: acadStats,
                         rubricTargets: rubricSnapshot
                     )
-                    return (docStats, lintWarnings, combinedDiags, demystified, acadStats, preflight)
+                    let spelling: [SpellingIssue] = spellEnabledSnapshot
+                        ? LaTeXSpellCheckService.scan(
+                            source: sourceSnapshot,
+                            language: spellLangSnapshot,
+                            ignoredWords: ignoredSnapshot,
+                            learnedWords: learnedSnapshot
+                        )
+                        : []
+
+                    return (
+                        outline, bibs, labels, blind, doubleSpaced, emphAlias,
+                        docStats, lintWarnings, combinedDiags, demystified,
+                        ctxSnapshot, acadStats, preflight, spelling
+                    )
                 }.value
 
-                guard !Task.isCancelled, let self, self.sourceText == sourceSnapshot else { return }
-                self.documentStats = computed.0
-                self.staticLintWarnings = computed.1
-                self.diagnostics = computed.2
-                self.demystifiedDiagnostics = computed.3
-                self.academicStats = computed.4
-                self.preflightReport = computed.5
-                self.refreshSpellingIssues()
+                guard !Task.isCancelled,
+                      let self,
+                      self.sourceText == sourceSnapshot,
+                      self.managedBibContent == bibContentSnapshot else {
+                    return
+                }
+                if self.outlineItems != computed.0 { self.outlineItems = computed.0 }
+                if self.bibEntries != computed.1 { self.bibEntries = computed.1 }
+                if self.documentLabels != computed.2 { self.documentLabels = computed.2 }
+                if self.isBlindReviewEnabled != computed.3 { self.isBlindReviewEnabled = computed.3 }
+                if self.isDoubleSpacedEnabled != computed.4 { self.isDoubleSpacedEnabled = computed.4 }
+                if self.isEmphAliasToTextitEnabled != computed.5 { self.isEmphAliasToTextitEnabled = computed.5 }
+                if self.documentStats != computed.6 { self.documentStats = computed.6 }
+                if self.staticLintWarnings != computed.7 { self.staticLintWarnings = computed.7 }
+                if self.diagnostics != computed.8 { self.diagnostics = computed.8 }
+                if self.demystifiedDiagnostics != computed.9 { self.demystifiedDiagnostics = computed.9 }
+                if self.contextAnalysis != computed.10 { self.contextAnalysis = computed.10 }
+                if self.academicStats != computed.11 { self.academicStats = computed.11 }
+                if self.preflightReport != computed.12 { self.preflightReport = computed.12 }
+                if self.proseSpellCheckEnabled {
+                    if self.spellingIssues != computed.13 {
+                        self.spellingIssues = computed.13
+                    }
+                    self.syncActiveSpellingIssueIndex()
+                }
             }
-        }
-        if editorBarMode == .spellCheck {
-            refreshSpellingIssues()
         }
     }
 
@@ -688,6 +786,15 @@ public final class DocumentViewModel: ObservableObject {
         staticLintWarnings = Expl3Linter.lint(source: sourceText)
         diagnostics = lastCompilerDiagnostics + staticLintWarnings
         demystifiedDiagnostics = ContextSuggestionsEngine.demystify(diagnostics: diagnostics, source: sourceText)
+        let ctxRaw = ContextSuggestionsEngine.analyze(
+            source: sourceText,
+            cursorLine: cursorLine,
+            diagnostics: diagnostics
+        )
+        let ctxSnapshot = ContextAnalysisSnapshot(contextBadge: ctxRaw.contextBadge, items: ctxRaw.items)
+        if contextAnalysis != ctxSnapshot {
+            contextAnalysis = ctxSnapshot
+        }
         academicStats = Expl3Linter.computeAcademicStatistics(
             source: sourceText,
             bibEntries: bibEntries,
@@ -705,7 +812,7 @@ public final class DocumentViewModel: ObservableObject {
         refreshSpellingIssues()
     }
 
-    public static func containsEmphToTextitAlias(in source: String) -> Bool {
+    public nonisolated static func containsEmphToTextitAlias(in source: String) -> Bool {
         let lines = source.components(separatedBy: .newlines)
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -916,6 +1023,7 @@ public final class DocumentViewModel: ObservableObject {
         bibLookupError = nil
         lastExportedZipURL = nil
         sourceText = template.content
+        syncLightweightMetadataSynchronously()
         markSavedStateClean()
         Task {
             await compileNow()
@@ -1052,6 +1160,7 @@ public final class DocumentViewModel: ObservableObject {
         } else {
             sourceText += "\n\(formattedItem)\n"
         }
+        syncLightweightMetadataSynchronously()
     }
 
     // MARK: - Figure / Image Import Assistant
@@ -1124,6 +1233,7 @@ public final class DocumentViewModel: ObservableObject {
             managedBibContent = ""
         }
         sourceText = loaded
+        syncLightweightMetadataSynchronously()
         markSavedStateClean()
         return true
     }
@@ -1545,6 +1655,7 @@ public final class DocumentViewModel: ObservableObject {
                 replaceDuplicates: false
             )
             managedBibContent = outcome.mergedContent
+            syncLightweightMetadataSynchronously()
             if let docDir = currentFileURL?.deletingLastPathComponent(),
                !Self.isSymbolicLinkPath(docDir) {
                 let bibURL = docDir.appendingPathComponent("references.bib")
@@ -1582,6 +1693,7 @@ public final class DocumentViewModel: ObservableObject {
                 replaceDuplicates: false
             )
             managedBibContent = outcome.mergedContent
+            syncLightweightMetadataSynchronously()
             if let docDir = currentFileURL?.deletingLastPathComponent(),
                !Self.isSymbolicLinkPath(docDir) {
                 let bibURL = docDir.appendingPathComponent("references.bib")
@@ -1612,6 +1724,7 @@ public final class DocumentViewModel: ObservableObject {
             in: managedBibContent
         )
         managedBibContent = outcome.updatedContent
+        syncLightweightMetadataSynchronously()
         persistManagedBibIfPossible()
         return outcome.finalKey
     }
@@ -1621,6 +1734,7 @@ public final class DocumentViewModel: ObservableObject {
         let outcome = BibliographyService.deleteEntry(key: key, from: managedBibContent)
         guard outcome.removed else { return false }
         managedBibContent = outcome.updatedContent
+        syncLightweightMetadataSynchronously()
         persistManagedBibIfPossible()
         return true
     }
@@ -1630,6 +1744,7 @@ public final class DocumentViewModel: ObservableObject {
         let outcome = BibliographyService.duplicateEntry(key: key, in: managedBibContent)
         guard let copy = outcome.duplicatedEntry else { return nil }
         managedBibContent = outcome.updatedContent
+        syncLightweightMetadataSynchronously()
         persistManagedBibIfPossible()
         return copy
     }
@@ -2320,13 +2435,24 @@ public final class DocumentViewModel: ObservableObject {
     }
 
     private func refreshDirtyFlag() {
-        hasUnsavedBufferEdits = (sourceText != lastSavedSourceText) || (managedBibContent != lastSavedBibContent)
+        let isDirty: Bool
+        if sourceText.utf16.count != lastSavedSourceText.utf16.count ||
+           managedBibContent.utf16.count != lastSavedBibContent.utf16.count {
+            isDirty = true
+        } else {
+            isDirty = (sourceText != lastSavedSourceText) || (managedBibContent != lastSavedBibContent)
+        }
+        if hasUnsavedBufferEdits != isDirty {
+            hasUnsavedBufferEdits = isDirty
+        }
     }
 
     private func markSavedStateClean() {
         lastSavedSourceText = sourceText
         lastSavedBibContent = managedBibContent
-        hasUnsavedBufferEdits = false
+        if hasUnsavedBufferEdits {
+            hasUnsavedBufferEdits = false
+        }
     }
 
     public func detectAndTestGitHubCLI() async -> GitHubAuthenticatedUser? {

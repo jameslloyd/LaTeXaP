@@ -28,6 +28,16 @@ public struct ContextAdviceItem: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct ContextAnalysisSnapshot: Equatable, Sendable {
+    public let contextBadge: String
+    public let items: [ContextAdviceItem]
+
+    public init(contextBadge: String = "Document Body", items: [ContextAdviceItem] = []) {
+        self.contextBadge = contextBadge
+        self.items = items
+    }
+}
+
 public enum ContextSuggestionsEngine {
     public static func analyze(
         source: String,

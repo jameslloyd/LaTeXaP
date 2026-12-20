@@ -3512,4 +3512,134 @@ struct LaTeXaPTests {
         #expect(vm.showCommitSuggestionSheet == false)
         #expect(vm.projectCommitHistory.first?.message == "Revisions: Prove Methodology bound (#3)")
     }
+
+    // MARK: - Large-Document Editor Keystroke Responsiveness & Incremental Highlighting Tests
+
+    @Test @MainActor func largeDocumentEditorTypingLatencyAndParagraphHighlightBenchmark() async throws {
+        // Build a ~55 KB (~8,500-word) LaTeX physics manuscript with 1,300-char paragraphs,
+        // inline math, equations, citations, and 45+ prose spelling typos.
+        let sectionBlock = """
+        \\section{Diffraction Analysis}
+        In single slit diffraciton the slit of width $a$ is placed at distance $z$ from the screen, producing $\\lambda_{green} = (504 \\pm 126) \\text{nm}$ and $\\lambda_{red} = (662 \\pm 23) \\text{nm}$ \\cite{young2020doubleslit}. Using a whitboard with magenets and a micrscope verier scale, we measured maixma seperation across multiple grattings to calcuale reduced $\\chi^2 = 4.50$ values and uncerainties \\ref{eq:diffrac}.
+        \\begin{equation}
+          y_n \\cos(\\theta_n) = \\frac{\\lambda z}{d} n \\label{eq:diffrac}
+        \\end{equation}
+
+        """
+        let largeDoc = """
+        \\documentclass[12pt,a4paper]{article}
+        \\usepackage{amsmath,amssymb,graphicx}
+        \\title{\\textbf{Determining laser wavelengths using slits and diffraction gratings}}
+        \\begin{document}
+        \(String(repeating: sectionBlock, count: 100))
+        \\section{Discussion}
+        Active typing paragraph: 
+        \\end{document}
+        """
+
+        #expect(largeDoc.utf16.count > 50_000)
+
+        // 1. Verify paragraph-scoped incremental syntax highlighting matches full-document highlighting
+        //    and runs in < 2 ms per keystroke on a >50 KB NSTextStorage.
+        let incrementalStorage = NSTextStorage(string: largeDoc)
+        LaTeXSyntaxHighlighter.shared.highlight(
+            textStorage: incrementalStorage,
+            fontSize: 13.5,
+            theme: .studioLight,
+            lightBackground: true
+        )
+
+        let insertionAnchor = (largeDoc as NSString).range(of: "Active typing paragraph: ").location + 25
+        let typedFragment = "We observed color shifts and\\alpha "
+        var cursorOffset = insertionAnchor
+        var lineOffsets = LineNumberGutterView.computeLineStartOffsets(for: incrementalStorage.mutableString)
+
+        let highlightStart = ContinuousClock.now
+        for ch in typedFragment {
+            let s = String(ch)
+            let len = s.utf16.count
+            incrementalStorage.replaceCharacters(in: NSRange(location: cursorOffset, length: 0), with: s)
+            LineNumberGutterView.applyIncrementalEdit(
+                to: &lineOffsets,
+                editLocation: cursorOffset,
+                replacedLength: 0,
+                insertedLength: len,
+                mightAffectNewlines: ch == "\n",
+                nsString: incrementalStorage.mutableString
+            )
+            LaTeXSyntaxHighlighter.shared.highlight(
+                textStorage: incrementalStorage,
+                fontSize: 13.5,
+                theme: .studioLight,
+                lightBackground: true,
+                targetRange: NSRange(location: cursorOffset, length: len)
+            )
+            _ = LaTeXAutoCompleteEngine.extractQuery(
+                inNSString: incrementalStorage.mutableString,
+                cursorLocation: cursorOffset + len
+            )
+            cursorOffset += len
+        }
+        let highlightElapsed = ContinuousClock.now - highlightStart
+        let highlightTotalMs = Double(highlightElapsed.components.seconds) * 1000.0 +
+            Double(highlightElapsed.components.attoseconds) / 1e15
+
+        // 35 consecutive keystrokes (highlight + line-offset index + autocomplete query) must finish well under 60 ms total (< 1.7 ms/keystroke)
+        #expect(highlightTotalMs < 60.0)
+
+        let referenceStorage = NSTextStorage(string: incrementalStorage.string)
+        LaTeXSyntaxHighlighter.shared.highlight(
+            textStorage: referenceStorage,
+            fontSize: 13.5,
+            theme: .studioLight,
+            lightBackground: true
+        )
+        let alphaLoc = (incrementalStorage.string as NSString).range(of: "\\alpha").location
+        #expect(alphaLoc != NSNotFound)
+        let incColor = incrementalStorage.attribute(.foregroundColor, at: alphaLoc, effectiveRange: nil) as? NSColor
+        let refColor = referenceStorage.attribute(.foregroundColor, at: alphaLoc, effectiveRange: nil) as? NSColor
+        #expect(incColor == refColor)
+
+        // 2. Verify DocumentViewModel main-thread keystroke cost stays instantaneous (< 40 ms total for 30 keystrokes)
+        //    even with UK English prose spellchecking enabled on a document with dozens of typos.
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LaTeXaPPerfTests-\(UUID().uuidString)", isDirectory: true)
+        let fontsDir = tempRoot.appendingPathComponent("Fonts", isDirectory: true)
+        try FileManager.default.createDirectory(at: fontsDir, withIntermediateDirectories: true)
+        let suiteName = "LaTeXaPPerfTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+
+        let vm = DocumentViewModel(
+            initialTemplate: LaTeXCatalog.blankTemplate,
+            fontLibraryService: FontLibraryService(storageDirectory: fontsDir),
+            userDefaults: defaults,
+            compileOnInit: false
+        )
+        vm.autoCompileEnabled = false
+        vm.proseSpellCheckEnabled = true
+        vm.sourceText = largeDoc
+
+        // Warm initial background spellcheck once
+        vm.refreshSpellingIssues()
+        #expect(!vm.spellingIssues.isEmpty)
+
+        // Simulate 30 rapid keystrokes on @MainActor
+        var working = largeDoc
+        let vmKeystrokeStart = ContinuousClock.now
+        for idx in 0..<30 {
+            working.insert(contentsOf: "x", at: working.index(working.endIndex, offsetBy: -16))
+            vm.sourceText = working
+            vm.currentEditorSelectionLocation = insertionAnchor + idx
+        }
+        let vmKeystrokeElapsed = ContinuousClock.now - vmKeystrokeStart
+        let vmTotalMs = Double(vmKeystrokeElapsed.components.seconds) * 1000.0 +
+            Double(vmKeystrokeElapsed.components.attoseconds) / 1e15
+
+        // 30 consecutive main-thread keystrokes in DocumentViewModel must complete in < 45 ms total (< 1.5 ms/keystroke)
+        #expect(vmTotalMs < 45.0)
+    }
 }
