@@ -3992,4 +3992,36 @@ struct LaTeXaPTests {
         #expect(vm.magicSpellCheckDirective == .disabled)
         #expect(vm.spellingIssues.isEmpty)
     }
+
+    @Test @MainActor func showPDFPreviewTogglePersistsAndControlsAutoSync() throws {
+        let suiteName = "com.latexap.tests.pdfpreview.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vm = DocumentViewModel(userDefaults: defaults, compileOnInit: false)
+        #expect(vm.showPDFPreview == true)
+
+        vm.synctexData = SyncTeXData(
+            inputs: [1: "/tmp/build/document.tex"],
+            boxes: [
+                SyncTeXBox(page: 1, inputID: 1, line: 10, xPt: 72, yTopPt: 150, widthPt: 200, heightPt: 12, depthPt: 3)
+            ]
+        )
+        vm.autoSyncPDFToCursorEnabled = true
+        vm.forwardSyncBox = nil
+
+        // Hiding PDF Preview persists preference and suppresses Follow Cursor jumps while hidden
+        vm.showPDFPreview = false
+        #expect(defaults.bool(forKey: "LaTeXaP.showPDFPreview") == false)
+        vm.cursorLine = 10
+        #expect(vm.forwardSyncBox == nil)
+
+        // Restoring PDF Preview persists `true` and immediately syncs to the active cursor line when Follow Cursor is on
+        vm.showPDFPreview = true
+        #expect(defaults.bool(forKey: "LaTeXaP.showPDFPreview") == true)
+        #expect(vm.forwardSyncBox?.line == 10)
+
+        let reloadedVM = DocumentViewModel(userDefaults: defaults, compileOnInit: false)
+        #expect(reloadedVM.showPDFPreview == true)
+    }
 }

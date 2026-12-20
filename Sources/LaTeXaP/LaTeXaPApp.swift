@@ -6,8 +6,8 @@ extension Notification.Name {
 }
 
 enum AppMetadata {
-    static let version = "0.6.0"
-    static let build = "20"
+    static let version = "0.6.1"
+    static let build = "21"
     static let repoURLString = "https://github.com/jameslloyd/LaTeXaP"
     static let repoGitURLString = "https://github.com/jameslloyd/LaTeXaP.git"
     static let repoURL = URL(string: "https://github.com/jameslloyd/LaTeXaP")!
@@ -337,6 +337,15 @@ struct LaTeXaPApp: App {
             }
 
             CommandMenu("View") {
+                Toggle("Show Left Sidebar", isOn: $viewModel.showSidebar)
+
+                Toggle("Show PDF Preview", isOn: $viewModel.showPDFPreview)
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+
+                Toggle("Show Diagnostics Console", isOn: $viewModel.showConsoleDrawer)
+
+                Divider()
+
                 Picker("Editing Pane Theme", selection: $viewModel.editorTheme) {
                     ForEach(EditorTheme.allCases) { theme in
                         Text(theme.displayName).tag(theme)

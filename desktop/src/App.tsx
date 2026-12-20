@@ -19,6 +19,7 @@ import {
   History,
   Home,
   LayoutPanelLeft,
+  PanelRight,
   Lightbulb,
   ListTree,
   Moon,
@@ -136,6 +137,7 @@ const SPELL_LANG_STORAGE_KEY = "latexap.desktop.spellLanguage";
 const SPELL_LEARNED_STORAGE_KEY = "latexap.desktop.learnedWords";
 const SPELL_IGNORED_STORAGE_KEY = "latexap.desktop.ignoredWords";
 const AUTO_SYNC_CURSOR_STORAGE_KEY = "latexap.desktop.autoSyncPdfToCursor";
+const PDF_PREVIEW_OPEN_STORAGE_KEY = "latexap.desktop.pdfPreviewOpen";
 
 export default function App() {
   const [source, setSource] = useState<string>(STARTER_TEMPLATES[1].content);
@@ -188,6 +190,24 @@ export default function App() {
   >("home");
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [pdfPreviewOpen, setPdfPreviewOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(PDF_PREVIEW_OPEN_STORAGE_KEY) !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const handleTogglePdfPreview = useCallback(() => {
+    setPdfPreviewOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(PDF_PREVIEW_OPEN_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [hasSynctex, setHasSynctex] = useState<boolean>(false);
   const [diagnostics, setDiagnostics] = useState<LaTeXDiagnostic[]>([]);
   const [logOutput, setLogOutput] = useState<string>("");
@@ -1273,7 +1293,7 @@ export default function App() {
             <div className="brand-pill">
               <span className="brand-mark">TeX</span>
               <span className="brand-name">LaTeXaP</span>
-              <span className="brand-ver">v0.6.0</span>
+              <span className="brand-ver">v0.6.1</span>
             </div>
 
             {(
@@ -1823,6 +1843,15 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      className={`ribbon-btn ${pdfPreviewOpen ? "ribbon-btn-active" : ""}`}
+                      onClick={handleTogglePdfPreview}
+                      title="Show or hide the Live PDF Preview pane"
+                    >
+                      <PanelRight size={17} />
+                      <span>PDF Preview</span>
+                    </button>
+                    <button
+                      type="button"
                       className={`ribbon-btn ${drawerOpen ? "ribbon-btn-active" : ""}`}
                       onClick={() => setDrawerOpen((v) => !v)}
                     >
@@ -2348,7 +2377,7 @@ export default function App() {
         )}
 
         <main className="split-workspace">
-          <div className="panes-row">
+          <div className={`panes-row ${pdfPreviewOpen ? "" : "panes-row-single"}`}>
             <section className="editor-pane">
               <div className="pane-header">
                 <div className="toolbar-group" style={{ gap: 6 }}>
@@ -2550,19 +2579,21 @@ export default function App() {
               />
             </section>
 
-            <section className="preview-pane-wrap">
-              <PdfPreview
-                pdfBytes={pdfBytes}
-                pdfRevision={pdfRevision}
-                isCompiling={isCompiling}
-                fastDraftMode={fastDraftMode}
-                zoom={pdfZoom}
-                highlightBox={highlightBox}
-                autoSyncCursor={autoSyncPdfToCursor}
-                onToggleAutoSyncCursor={() => handleToggleAutoSyncPdfToCursor()}
-                onBackwardSync={handleBackwardSync}
-              />
-            </section>
+            {pdfPreviewOpen && (
+              <section className="preview-pane-wrap">
+                <PdfPreview
+                  pdfBytes={pdfBytes}
+                  pdfRevision={pdfRevision}
+                  isCompiling={isCompiling}
+                  fastDraftMode={fastDraftMode}
+                  zoom={pdfZoom}
+                  highlightBox={highlightBox}
+                  autoSyncCursor={autoSyncPdfToCursor}
+                  onToggleAutoSyncCursor={() => handleToggleAutoSyncPdfToCursor()}
+                  onBackwardSync={handleBackwardSync}
+                />
+              </section>
+            )}
           </div>
 
           {drawerOpen && (

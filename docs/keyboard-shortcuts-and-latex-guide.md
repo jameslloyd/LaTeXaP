@@ -51,6 +51,7 @@
 ### View, Typography, Proofing & GitHub
 | Action | macOS Shortcut | Windows Shortcut | Ribbon Location |
 | :--- | :--- | :--- | :--- |
+| **Show / Hide Live PDF Preview** | `⇧⌘P` | — *(View → PDF Preview)* | **View → PDF Preview** & Status Bar |
 | **Toggle Diagnostics & Log Drawer** | `⇧⌘L` | — *(Status Bar / Ribbon)* | **Review & GitHub → Diagnostics** |
 | **Open Font Manager** | `⇧⌘F` | — | **Design → Font Manager** |
 | **Increase / Decrease Editor Font Size** | `⌘+` / `⌘-` | — *(Design → Size + / −)* | **Design → Size + / Size −** |

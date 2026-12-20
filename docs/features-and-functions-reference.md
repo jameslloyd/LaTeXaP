@@ -83,8 +83,9 @@ This reference documents **every function in LaTeXaP** in two parts:
 | Group | Control | Shortcut | Underlying Function & Behavior |
 | :--- | :--- | :--- | :--- |
 | **Workspace Panels** | **Sidebar** | — | Toggles `showSidebar` (`NavigationSplitView` visibility). |
+| **Workspace Panels** | **PDF Preview** | `⇧⌘P` | Toggles `showPDFPreview`, collapsing or restoring the right-hand Live PDF Preview pane while expanding the editor to full width. |
 | **Workspace Panels** | **Console** | `⇧⌘L` | Toggles `showConsoleDrawer`. |
-| **Workspace Panels** | **Outline / BibTeX / Templates** | — | Opens the sidebar directly to `Outline`, `BibTeX`, or `Templates`. |
+| **Workspace Panels** | **Files / Outline / BibTeX / Templates** | — | Opens the sidebar directly to `Files`, `Outline`, `BibTeX`, or `Templates`. |
 | **Editor Buffer** | **Main .tex / Bib .bib** | — | Switches `activeEditorTarget` between `.tex` (`sourceText`) and `.bib` (`managedBibContent`). |
 | **PDF Preview Zoom** | **Zoom Out / Fit / Zoom In** | `⌥⌘-` / `⌥⌘0` / `⌥⌘+` | Calls `zoomOutPDF()`, `resetPDFZoomToFit()`, and `zoomInPDF()` (`25%`–`400%`). |
 

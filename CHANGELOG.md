@@ -8,6 +8,16 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.6.1] — 2026-12-20
+
+### Added & Improved
+- **Show / Hide Live PDF Preview Option in View Ribbon (`⇧⌘P`, macOS & Windows/Tauri)**:
+  - Added a **PDF Preview** toggle button to **View → Workspace Panels** (`RibbonToolbarView.swift` and `desktop/src/App.tsx`), alongside **View → Show PDF Preview (`⇧⌘P`)** in the macOS menu bar, a quick-hide button in the PDF preview header, and a one-click **Show PDF** pill in the bottom-right status bar when hidden.
+  - Collapses `pdfPreviewPane` inside `HSplitView` (`MainWorkspaceView.swift`) and `.panes-row-single` (`desktop/src/styles.css`) so the LaTeX code editor expands cleanly to full width for distraction-free writing while preserving caret selection, focus, Undo/Redo history, and `UserDefaults`/`localStorage` persistence.
+- Bumped application version to `0.6.1` (Build `21`) across `AppMetadata` (`LaTeXaPApp.swift`), `scripts/package_app.sh`, Tauri desktop manifests, and documentation, and published updated macOS `.app` release archives (`LaTeXaP-v0.6.1-macOS.zip` and `LaTeXaP-macOS.zip`).
+
+---
+
 ## [0.6.0] — 2026-12-20
 
 ### Added & Improved

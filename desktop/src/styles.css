@@ -550,6 +550,14 @@ body,
   grid-template-columns: 1fr 1fr;
 }
 
+.panes-row.panes-row-single {
+  grid-template-columns: 1fr;
+}
+
+.panes-row.panes-row-single .editor-pane {
+  border-right: none;
+}
+
 .editor-pane,
 .preview-pane-wrap {
   display: flex;

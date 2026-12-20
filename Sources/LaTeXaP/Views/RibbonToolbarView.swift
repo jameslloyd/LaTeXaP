@@ -873,6 +873,17 @@ public struct RibbonToolbarView: View {
             }
 
             RibbonActionButton(
+                title: "PDF Preview",
+                systemImage: "sidebar.right",
+                isActive: viewModel.showPDFPreview,
+                help: "Show or hide the right-hand Live PDF Preview pane (⇧⌘P)"
+            ) {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    viewModel.showPDFPreview.toggle()
+                }
+            }
+
+            RibbonActionButton(
                 title: "Console",
                 systemImage: "rectangle.bottomhalf.inset.filled",
                 isActive: viewModel.showConsoleDrawer,
@@ -952,7 +963,7 @@ public struct RibbonToolbarView: View {
             RibbonActionButton(
                 title: "Zoom Out",
                 systemImage: "minus.magnifyingglass",
-                isDisabled: !viewModel.pdfAutoScales && viewModel.pdfZoomScale <= DocumentViewModel.minPDFZoomScale,
+                isDisabled: !viewModel.showPDFPreview || (!viewModel.pdfAutoScales && viewModel.pdfZoomScale <= DocumentViewModel.minPDFZoomScale),
                 help: "Zoom Out PDF Preview (⌥⌘-)"
             ) {
                 viewModel.zoomOutPDF()
@@ -961,7 +972,8 @@ public struct RibbonToolbarView: View {
             RibbonActionButton(
                 title: viewModel.pdfAutoScales ? "Fit (\(Int((viewModel.pdfZoomScale * 100).rounded()))%)" : "\(Int((viewModel.pdfZoomScale * 100).rounded()))%",
                 systemImage: "arrow.up.left.and.arrow.down.right.magnifyingglass",
-                isActive: viewModel.pdfAutoScales,
+                isActive: viewModel.showPDFPreview && viewModel.pdfAutoScales,
+                isDisabled: !viewModel.showPDFPreview,
                 help: "Reset PDF Preview to Auto-Fit Width (⌥⌘0)"
             ) {
                 viewModel.resetPDFZoomToFit()
@@ -970,7 +982,7 @@ public struct RibbonToolbarView: View {
             RibbonActionButton(
                 title: "Zoom In",
                 systemImage: "plus.magnifyingglass",
-                isDisabled: !viewModel.pdfAutoScales && viewModel.pdfZoomScale >= DocumentViewModel.maxPDFZoomScale,
+                isDisabled: !viewModel.showPDFPreview || (!viewModel.pdfAutoScales && viewModel.pdfZoomScale >= DocumentViewModel.maxPDFZoomScale),
                 help: "Zoom In PDF Preview (⌥⌘+)"
             ) {
                 viewModel.zoomInPDF()

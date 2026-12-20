@@ -80,6 +80,16 @@ public final class DocumentViewModel: ObservableObject {
     }
     @Published public var showConsoleDrawer: Bool = true
     @Published public var showSidebar: Bool = true
+    @Published public var showPDFPreview: Bool = true {
+        didSet {
+            userDefaults.set(showPDFPreview, forKey: Self.showPDFPreviewDefaultsKey)
+            if !showPDFPreview {
+                autoForwardSyncTask?.cancel()
+            } else if showPDFPreview, !oldValue, autoSyncPDFToCursorEnabled, activeEditorTarget.isProseTeXDocument {
+                triggerForwardSync()
+            }
+        }
+    }
     @Published public var editorFontSize: CGFloat = 13.5 {
         didSet {
             let clamped = min(max(editorFontSize, 10.0), 24.0)
@@ -372,6 +382,7 @@ public final class DocumentViewModel: ObservableObject {
     private static let selectedOllamaModelKey = "LaTeXaP.selectedOllamaModel"
     private static let autoPairDelimitersKey = "LaTeXaP.autoPairDelimitersEnabled"
     private static let recentDocumentPathsKey = "LaTeXaP.recentDocumentPaths"
+    private static let showPDFPreviewDefaultsKey = "LaTeXaP.showPDFPreview"
 
     private let tectonicService = TectonicService()
     private let fontLibraryService: FontLibraryService
@@ -459,6 +470,9 @@ public final class DocumentViewModel: ObservableObject {
         }
         if userDefaults.object(forKey: Self.autoUpdateEnabledDefaultsKey) != nil {
             self.autoUpdateEnabled = userDefaults.bool(forKey: Self.autoUpdateEnabledDefaultsKey)
+        }
+        if userDefaults.object(forKey: Self.showPDFPreviewDefaultsKey) != nil {
+            self.showPDFPreview = userDefaults.bool(forKey: Self.showPDFPreviewDefaultsKey)
         }
         if let storedThemeRaw = userDefaults.string(forKey: Self.editorThemeDefaultsKey),
            let storedTheme = EditorTheme(rawValue: storedThemeRaw) {
@@ -1118,10 +1132,14 @@ public final class DocumentViewModel: ObservableObject {
             return
         }
         suppressedAutoForwardSyncLine = nil
-        guard autoSyncPDFToCursorEnabled, activeEditorTarget.isProseTeXDocument else { return }
+        guard autoSyncPDFToCursorEnabled, showPDFPreview, activeEditorTarget.isProseTeXDocument else { return }
         autoForwardSyncTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000) // 120ms debounce keeps rapid arrow-key navigation smooth
-            guard !Task.isCancelled, let self, self.autoSyncPDFToCursorEnabled, self.activeEditorTarget.isProseTeXDocument else {
+            guard !Task.isCancelled,
+                  let self,
+                  self.autoSyncPDFToCursorEnabled,
+                  self.showPDFPreview,
+                  self.activeEditorTarget.isProseTeXDocument else {
                 return
             }
             self.triggerForwardSync()

@@ -143,8 +143,10 @@ public struct MainWorkspaceView: View {
                     editorPane
                         .frame(minWidth: 360, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
 
-                    pdfPreviewPane
-                        .frame(minWidth: 360, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+                    if viewModel.showPDFPreview {
+                        pdfPreviewPane
+                            .frame(minWidth: 360, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
 
                 if viewModel.showConsoleDrawer {
@@ -1963,6 +1965,23 @@ public struct MainWorkspaceView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .layoutPriority(-1)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        viewModel.showPDFPreview = false
+                    }
+                } label: {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2.5)
+                        .background(Color.secondary.opacity(0.09))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .help("Hide Live PDF Preview pane (⇧⌘P — restore from View → PDF Preview)")
+                .accessibilityLabel("Hide PDF Preview")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -2131,48 +2150,71 @@ public struct MainWorkspaceView: View {
             Text("|")
                 .foregroundStyle(.quaternary)
 
-            // Microsoft Office–style bottom-right Zoom controls
-            HStack(spacing: 3) {
-                Button {
-                    viewModel.zoomOutPDF()
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 20, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale <= DocumentViewModel.minPDFZoomScale)
-                .help("Zoom Out PDF Preview (⌥⌘-)")
-                .accessibilityLabel("Zoom Out PDF Preview")
+            // Microsoft Office–style bottom-right Zoom controls (or Show PDF button when hidden)
+            if viewModel.showPDFPreview {
+                HStack(spacing: 3) {
+                    Button {
+                        viewModel.zoomOutPDF()
+                    } label: {
+                        Image(systemName: "minus")
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(width: 20, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale <= DocumentViewModel.minPDFZoomScale)
+                    .help("Zoom Out PDF Preview (⌥⌘-)")
+                    .accessibilityLabel("Zoom Out PDF Preview")
 
+                    Button {
+                        viewModel.resetPDFZoomToFit()
+                    } label: {
+                        Text("\(Int((viewModel.pdfZoomScale * 100).rounded()))%")
+                            .font(.system(size: 11, weight: viewModel.pdfAutoScales ? .regular : .semibold).monospacedDigit())
+                            .foregroundStyle(viewModel.pdfAutoScales ? .secondary : .primary)
+                            .frame(minWidth: 38, minHeight: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewModel.pdfAutoScales ? "Auto-Fit Width Active" : "Click to Reset PDF Zoom to Fit Width (⌥⌘0)")
+                    .accessibilityLabel("Reset PDF Zoom to Fit Width")
+
+                    Button {
+                        viewModel.zoomInPDF()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(width: 20, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale >= DocumentViewModel.maxPDFZoomScale)
+                    .help("Zoom In PDF Preview (⌥⌘+)")
+                    .accessibilityLabel("Zoom In PDF Preview")
+                }
+                .fixedSize()
+            } else {
                 Button {
-                    viewModel.resetPDFZoomToFit()
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        viewModel.showPDFPreview = true
+                    }
                 } label: {
-                    Text("\(Int((viewModel.pdfZoomScale * 100).rounded()))%")
-                        .font(.system(size: 11, weight: viewModel.pdfAutoScales ? .regular : .semibold).monospacedDigit())
-                        .foregroundStyle(viewModel.pdfAutoScales ? .secondary : .primary)
-                        .frame(minWidth: 38, minHeight: 18)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 4) {
+                        Image(systemName: "sidebar.right")
+                            .font(.system(size: 10))
+                        Text("Show PDF")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.secondary.opacity(0.10))
+                    .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help(viewModel.pdfAutoScales ? "Auto-Fit Width Active" : "Click to Reset PDF Zoom to Fit Width (⌥⌘0)")
-                .accessibilityLabel("Reset PDF Zoom to Fit Width")
-
-                Button {
-                    viewModel.zoomInPDF()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 20, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .disabled(!viewModel.pdfAutoScales && viewModel.pdfZoomScale >= DocumentViewModel.maxPDFZoomScale)
-                .help("Zoom In PDF Preview (⌥⌘+)")
-                .accessibilityLabel("Zoom In PDF Preview")
+                .help("Show Live PDF Preview pane (⇧⌘P)")
+                .accessibilityLabel("Show PDF Preview")
             }
-            .fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
