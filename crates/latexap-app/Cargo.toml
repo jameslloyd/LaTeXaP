@@ -1,0 +1,55 @@
+[package]
+name = "latexap-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "LaTeXaP"
+path = "src/main.rs"
+
+[features]
+default = ["in-process-tectonic"]
+in-process-tectonic = ["latexap-engine/in-process-tectonic"]
+
+[dependencies]
+latexap-core.workspace = true
+latexap-engine.workspace = true
+latexap-workspace.workspace = true
+
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+parking_lot.workspace = true
+rustc-hash.workspace = true
+xxhash-rust.workspace = true
+crossbeam-channel.workspace = true
+lru.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rfd.workspace = true
+arboard.workspace = true
+open.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+dirs.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSString",
+    "NSProcessInfo",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

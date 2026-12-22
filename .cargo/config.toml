@@ -1,0 +1,10 @@
+[target.aarch64-apple-darwin]
+# Target native Apple Silicon CPU features (NEON SIMD, LSE atomics, AES/SHA) on local macOS builds
+# while keeping cross-compiled Windows/Linux x86_64 targets portable across Intel & AMD CPUs.
+rustflags = ["-C", "target-cpu=native"]
+
+[env]
+# ICU 75+ headers (e.g. Homebrew icu4c@79) use C++17 `std::u16string_view`, overriding tectonic_xetex_layout's `-std=c++14`
+CXXFLAGS = { value = "-std=c++17", force = false }
+# Ensure Homebrew keg-only icu4c & pkg-config libraries are discoverable on Apple Silicon & Intel Macs
+PKG_CONFIG_PATH = { value = "/opt/homebrew/opt/icu4c/lib/pkgconfig:/opt/homebrew/opt/icu4c@79/lib/pkgconfig:/opt/homebrew/opt/icu4c@78/lib/pkgconfig:/opt/homebrew/opt/icu4c@77/lib/pkgconfig:/opt/homebrew/opt/icu4c@76/lib/pkgconfig:/opt/homebrew/lib/pkgconfig:/usr/local/opt/icu4c/lib/pkgconfig:/usr/local/lib/pkgconfig", force = false }

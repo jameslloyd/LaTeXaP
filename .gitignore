@@ -1,14 +1,9 @@
-.DS_Store
-.build/
-.swiftpm/
-build/
-xcuserdata/
-*.xcodeproj
-*.xcworkspace
-swarm-board.log
-desktop/node_modules/
-desktop/dist/
-desktop/src-tauri/target/
-desktop/src-tauri/gen/
-desktop/src-tauri/resources/bin/tectonic
-desktop/src-tauri/resources/bin/tectonic.exe
+# Rust / Cargo build outputs
+/target/
+/build/
+**/.DS_Store
+
+# Local scratch & packaged artifacts
+*.swp
+*.swo
+.env

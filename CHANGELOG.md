@@ -8,6 +8,22 @@
 
 All notable changes to **LaTeXaP** are documented in this file.
 
+## [0.7.0] — 2026-12-22
+
+### Added & Improved — 100% Native Rust Multi-Platform Architecture (`macOS`, `Windows`, `Linux`)
+- **Complete Native Rust + GPU Rewrite (`eframe 0.38` + `egui` + `wgpu` on Metal, DirectX 12 & Vulkan)**:
+  - Replaced both the Swift/SwiftUI macOS tree and the Node/TypeScript/Tauri WebView tree with a single unified, high-performance 4-crate Rust workspace (`latexap-core`, `latexap-engine`, `latexap-workspace`, `latexap-app`) delivering `9 µs` incremental line lexing, `86 µs` zero-allocation SyncTeX parsing, and single-pass GPU glyph rendering.
+- **First-Class Windows 10/11 (`x64`) & Linux (`x64` Wayland/X11) Releases Alongside macOS (`arm64`)**:
+  - **Vector PDF Preview**: Keeps direct `CoreGraphics.framework` (`CGPDFDocument`) FFI on macOS while introducing `#![forbid(unsafe_code)]` pure-Rust SIMD **`hayro 0.10`** (`vello_cpu` AVX2/NEON) PDF rasterization on Windows & Linux with zero external `.dll` / `.so` dependencies.
+  - **Tectonic 0.17.0 Engine**: Links `tectonic 0.17.0` directly in-process on macOS & Linux (`PassSetting::Tex` single-pass prose rebuilds) and bundles standalone `tectonic.exe` with `CREATE_NO_WINDOW` subprocess isolation on Windows.
+  - **Native OS Integration**: Native AppKit `NSMenu` bar on macOS (`⌘`/`⌥`), compact in-window top menu bar on Windows & Linux (`Ctrl`/`Alt`), OS Keychain / Windows Credential Manager / Linux Secret Service `keyring` integration, and multi-OS system font discovery (`/System/Library/Fonts`, `C:\Windows\Fonts`, `/usr/share/fonts`).
+- **Editor & Proofing Enhancements**:
+  - Added Word Wrap (`ON` by default, `⌥Z` / `Alt+Z`) with synchronized wrapped line-number & diagnostic gutter rows, segmented 7-tab vector sidebar iconography, colored outline pills, a 3-tier Font Studio (`Custom`, `CTAN`, `System Fonts`), an interactive hover spelling correction popover over red-underlined words, and an embedded 49,601-root SCOWL `en_GB` Hunspell + STEM scientific dictionary.
+- **Unified 3-OS Release Pipeline (`release.yml`) & Local Mac Cross-Builders**:
+  - Publishes backwards-compatible `LaTeXaP-macOS.zip` (seamless in-app upgrade from `v0.6.2`), `LaTeXaP-Windows-x64-Setup.exe` (NSIS) + `LaTeXaP-Windows-x64.zip`, and `LaTeXaP-Linux-x64.deb` + `LaTeXaP-Linux-x64.tar.gz`.
+
+---
+
 ## [0.6.2] — 2026-12-20
 
 ### Added & Improved

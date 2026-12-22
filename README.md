@@ -8,11 +8,11 @@
   <img src="Resources/AppIcon-1024.png" width="136" alt="LaTeXaP Icon" />
 </p>
 
-<h1 align="center">LaTeXaP — Modern macOS LaTeX3 Studio</h1>
+<h1 align="center">LaTeXaP — High-Performance Native Rust LaTeX3 Studio</h1>
 
 <p align="center">
-  <strong>Native Swift &amp; SwiftUI Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
-  <sub>Latest Release: <strong>v0.6.2</strong> (Build 22) • macOS 14.0+ &amp; Windows 10/11 (x64) • Embedded Tectonic 0.17.0</sub>
+  <strong>100% Native Rust + GPU (<code>eframe</code> / <code>egui</code> + <code>wgpu</code> on Metal, DirectX 12 &amp; Vulkan) Studio for Authoring LaTeX3 (<code>expl3</code> + <code>xparse</code>) Documents with Live Tectonic Rendering &amp; Bidirectional SyncTeX</strong><br/>
+  <sub>Latest Release: <strong>v0.7.0</strong> (Build 23) • macOS 14.0+ (arm64), Windows 10/11 (x64) &amp; Linux (x64 Wayland/X11) • Embedded Tectonic 0.17.0</sub>
 </p>
 
 <p align="center">
@@ -22,28 +22,26 @@
   <a href="https://github.com/jameslloyd/LaTeXaP/releases">
     <img src="https://img.shields.io/github/downloads/jameslloyd/LaTeXaP/total?color=00897B" alt="Total Downloads" />
   </a>
-  <a href="https://github.com/jameslloyd/LaTeXaP/actions/workflows/windows-release.yml">
-    <img src="https://github.com/jameslloyd/LaTeXaP/actions/workflows/windows-release.yml/badge.svg" alt="Windows Build" />
+  <a href="https://github.com/jameslloyd/LaTeXaP/actions/workflows/release.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/jameslloyd/LaTeXaP/release.yml?label=macOS%20%7C%20Windows%20%7C%20Linux" alt="Cross-Platform Build" />
   </a>
-  <img src="https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white" alt="macOS 14.0+" />
+  <img src="https://img.shields.io/badge/macOS-14.0%2B%20arm64-000000?logo=apple&logoColor=white" alt="macOS 14.0+" />
   <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Linux-x64%20(Wayland%2FX11)-FCC624?logo=linux&logoColor=black" alt="Linux x64" />
+  <img src="https://img.shields.io/badge/Rust-Native%20GPU-DEA584?logo=rust&logoColor=black" alt="Native Rust" />
   <img src="https://img.shields.io/badge/Tectonic-0.17.0-00897B?logo=latex&logoColor=white" alt="Embedded Tectonic 0.17.0" />
-  <a href="https://github.com/jameslloyd/LaTeXaP/stargazers">
-    <img src="https://img.shields.io/github/stars/jameslloyd/LaTeXaP?style=flat" alt="GitHub Stars" />
-  </a>
 </p>
 
 <p align="center">
-  <a href="#quick-install"><strong>⚡ Quick Install (macOS Terminal)</strong></a> •
+  <a href="#quick-install"><strong>⚡ Quick Install (macOS)</strong></a> •
   <a href="#windows-install"><strong>🪟 Windows Installer</strong></a> •
+  <a href="#linux-install"><strong>🐧 Linux (.deb &amp; .tar.gz)</strong></a> •
+  <a href="#performance-architecture"><strong>🚀 Performance Benchmarks</strong></a> •
   <a href="docs/quick-start-guide.md"><strong>Quick Start Guide</strong></a> •
-  <a href="docs/how-to-use.md"><strong>How to Use</strong></a> •
-  <a href="docs/features-and-functions-reference.md"><strong>Functions Reference</strong></a> •
   <a href="CHANGELOG.md"><strong>Changelog</strong></a>
 </p>
 
 ---
-
 
 ## Screenshots
 
@@ -58,61 +56,48 @@
 
 ---
 
+<a id="performance-architecture"></a>
+## Native Rust Performance Architecture (`v0.7.0`)
+
+Rebuilt from the ground up in **100% Native Rust** with zero WebView / Node / Electron runtime overhead across macOS, Windows, and Linux:
+
+| Pipeline Stage | Measured Latency (Apple M-Series `--release` LTO) | Engine / Technique |
+|---|---|---|
+| **Incremental Keystroke Lexer** | **9 µs** (`0.009 ms`) | `xxh3_64` per-line token cache + single-pass byte DFA |
+| **Cold Full-Buffer `expl3` Lexer** | **123 µs** (`0.12 ms`) | Zero-regex single-pass `expl3` + `xparse` scanner |
+| **Full Static Analysis + UK Spellcheck** | **1.09 ms** (`1,091 µs`) | BibTeX + Outline + `expl3` Linter + Embedded SCOWL `en_GB` Hunspell & STEM Lexicon |
+| **SyncTeX `.synctex.gz` Parse (569 boxes)** | **86 µs** (`0.086 ms`) | Zero-allocation raw `&[u8]` numeric scanner |
+| **Bidirectional SyncTeX Query** | **1.68 µs** (`1,687 ns`) | `BTreeMap` forward + page-bucketed `FxHashMap` backward |
+| **2.0× HiDPI PDF Page Rasterization** | **11.27 ms** | macOS `CoreGraphics.framework` / Windows & Linux pure-Rust `hayro` (`vello_cpu` AVX2/NEON SIMD) |
+| **In-Process Tectonic (Incremental Prose)** | **134 ms** | Embedded `tectonic 0.17.0` (`PassSetting::Tex`, `reruns = 0`, zero spawn) |
+| **In-Process Tectonic (Cold Multi-Pass)** | **339 ms** | Embedded `tectonic 0.17.0` (`expl3` + `xparse` + `l3fp` + `hyperref`) |
+
+---
+
 ## Key Features
 
-1. **Real-Time Incremental LaTeX3 (`expl3` & `xparse`) Compilation (`v0.3.7`)**
-   - Uses an embedded **Tectonic** engine (`XeTeX` + `LaTeX3` programming layer) with debounced live compilation, persistent `.aux`/`.bbl` reuse, automatic single-pass `--only-cached --pass tex --reruns 0` prose rebuilds, and a line-preserving **Fast Draft** toggle.
-   - Zero TeX Live setup required: Tectonic automatically fetches and caches any missing CTAN packages (`siunitx`, `mathtools`, `tikz`, `booktabs`, `cleveref`, `pythonhighlight`, etc.) on demand.
+1. **Real-Time Incremental LaTeX3 (`expl3` & `xparse`) Compilation**
+   - Links **Tectonic 0.17.0** directly in-process on macOS & Linux (and bundles standalone `tectonic.exe` with silent `CREATE_NO_WINDOW` isolation on Windows) with debounced live compilation, persistent `.aux`/`.bbl` reuse, automatic single-pass prose rebuilds via `xxh3_64` structural hashing, and a line-preserving **Fast Draft** toggle.
+   - Zero TeX Live / MiKTeX setup required: Tectonic automatically fetches and caches missing CTAN packages on demand.
 
-2. **Microsoft Office–Style Collapsible Ribbon Bar, Split-Pane Editor & PDF Preview (`v0.4.0`)**
-   - **5-Tab Collapsible Ribbon Bar (`RibbonToolbarView`)**: Organizes workspace actions into **Home** (*File*, *Typeset*, *Quick Insert*, *Editing*), **Insert** (*Mathematics & Data*, *Media & Citations*, *Structure & LaTeX3*), **Design** (*Document Typography*, *Editor Appearance*), **Review & GitHub** (*Proofing & Quality*, *GitHub Version Control*), and **View** (*Workspace Panels*, *Editor Buffer*, *PDF Preview Zoom*)—eliminating duplicate controls across pane headers, sidebar cards, and toolbars, with a classic bottom-right Office status-bar zoom stepper.
-   - **Editor Pane Find & Replace (`⌘F` / `⌥⌘F`)**: Inline Find & Replace bar for both `.tex` and `.bib` buffers with Match Case (`Aa`), LaTeX-aware Whole Word (`Word`), Regular Expressions (`.*` with `$1` capture groups while preserving LaTeX backslashes), live match highlighting, and single-step undoable **Replace** / **Replace All**.
-   - **Syntax-Highlighted Editor (`NSTextView`)**: Custom highlighting for `expl3` namespaces (`\module_func:Npn`, `\l_tmpa_tl`, `\ExplSyntaxOn`, `\NewDocumentCommand`, `\keys_define:nn`), standard LaTeX commands, environments, inline math, macro tokens (`#1`, `##1`), and comments.
-   - **Real-Time Line Auto-Completion**: Floating completion popup + inline ghost text for `expl3`/`xparse` commands, full `\begin{...}...\end{...}` environment expansion, `\usepackage{...}` catalog completion, and dynamic indexing of user-defined macros in the current document.
-   - **Line Number & Diagnostic Gutter**: Displays line numbers, active cursor row, and inline red/amber markers for compilation errors and warnings.
-   - **Bidirectional SyncTeX (`SyncTeXParser`)**:
-     - **Backward Sync (PDF → Editor)**: **⌘-Click** (or double-click) anywhere in the rendered PDF preview to jump directly to the corresponding line in the `.tex` editor.
-     - **Forward Sync (Editor → PDF) & Follow Cursor (`v0.5.0`)**: Click **Sync PDF** (`⇧⌘J`) for a one-shot jump, or enable **Follow Cursor** (`⌥⌘J` / `Ctrl+Alt+J`) in the PDF header or **Home → Typeset** ribbon so moving the editor cursor automatically jumps and highlights the exact corresponding point on the rendered PDF page.
-   - **Interactive PDF Zoom & Auto-Fit (`v0.3.8`)**: Zoom between `25%` and `400%` via the PDF header controls (`⌥⌘+` / `⌥⌘-`) or native trackpad pinch-to-zoom, view the live zoom percentage badge, and click the percentage badge (or press `⌥⌘0`) to snap back to Fit-to-Width—with manual zoom preserved across live Tectonic rebuilds.
+2. **5-Tab Collapsible Ribbon, Native OS Menu Bar & Split-Pane Editor + GPU PDF Preview**
+   - **Office-Style 2-Tier Vector Ribbon**: Organizes studio tools into **Home**, **Insert**, **Design**, **Review & GitHub**, and **View**, paired with a native AppKit `NSMenu` bar on macOS (`⌘`/`⌥`) and a compact top menu bar on Windows & Linux (`Ctrl`/`Alt`).
+   - **Single-Pass GPU Code Editor**: Word wrap (`ON` by default, `⌥Z` / `Alt+Z`), synchronized wrapped line-number & diagnostic gutter, inline regex Find & Replace (`⌘F` / `Ctrl+F`), smart `expl3`/`xparse` auto-completion, and hover spelling correction popovers over red-underlined words.
+   - **Bidirectional SyncTeX**: **`⌘-Click` / `Ctrl-Click`** (or double-click) anywhere on the PDF preview to jump to the corresponding `.tex` line, or enable **Follow Cursor** (`⌥⌘J` / `Ctrl+Alt+J`) for live cursor-to-PDF tracking.
 
-3. **Diagnostics, Full TeX Transcript & Context Suggestions Drawer**
-   - **Diagnostics**: Structured parser extracts line-accurate LaTeX/Tectonic errors and warnings; click any diagnostic to jump to the offending line.
-   - **Full TeX Transcript**: Inspect the complete `.log` output.
-   - **Context Suggestions**: Region-aware guidance that adapts to where your cursor is (`Empty Document — Getting Started`, `Document Preamble`, `LaTeX3 Programming Block (\ExplSyntaxOn)`, or active `\begin{...}` environments) with one-click code & package insertion.
-
-4. **Academic Paper Authoring Suite (`v0.2.0`) & Starter Templates**
-   - **Academic Templates & Paper Setup Wizard (`⇧⌘N`)**: Ready-to-compile templates for **APA 7th Ed.**, **IEEE Conference**, **ACM Article**, **MLA Essay**, **STEM Lab Report**, **University Thesis**, and **Beamer Slides** (plus LaTeX3 `expl3`/`xparse`, Python scientific computing, and TikZ starters). Configure Title, Author, Institution, Course/Venue, Paper Size, Double-Spacing, and **Anonymized Blind Review** (`lineno`) via the Paper Setup Wizard.
-   - **Smart Citations & `.bib` Editing / Management (`⇧⌘K` & `v0.3.6`)**: Search **CrossRef** by title/author/keyword or fetch by **DOI / arXiv / ISBN**, toggle the main code editor directly between your `.tex` manuscript and `references.bib`, create/edit/duplicate/delete BibTeX entries with a structured form (`BibEntryEditorSheetView`) and automatic collision-safe citation key generation, drag-and-drop `.bib` files, switch bibliography styles (`APA`, `IEEE`, `ACM`, `MLA`, `Chicago`, `Nature`), and insert `\cite`, `\parencite`, `\textcite`, `\autocite`, or `\footcite` with optional page locators.
-   - **Plain-English Error Demystifier & Pre-Flight Checklist**: Translates common TeX errors into student-friendly cards with **1-Click Auto-Fix** actions, and checks unresolved `\cite`/`\ref` keys, uncited `.bib` entries, missing/absolute figure paths, and typography hygiene before submission.
-   - **Visual Spreadsheet Table, `pgfplots` Chart & Relative Figure Assistant**: Build `booktabs` tables in a 2D editable grid or CSV mode, generate `pgfplots` line/bar/scatter charts from CSV data, and import/drop images into relative `figures/` folders with single or side-by-side (`subcaption`) layouts.
-   - **Rubric Word/Page Budgets, UK English Prose Spell Checker (`⇧⌘;` / `⌥⌘;`) & Submission `.zip` Export (`⌥⇧⌘E`)**: Track prose-only, abstract, and page budgets from the status bar (with optional **Student Mode**), check LaTeX-masked prose against **English (UK)** (`en_GB`) orthography with US→UK suggestion prioritization and a custom learned-word dictionary, and bundle `.tex`, `.bib`, `figures/`, and fonts into a clean `.zip` archive.
-
-5. **GitHub Repository Multi-Project Storage (`v0.3.0` – `v0.3.4`)**
-   - **Connect & Manage GitHub Repositories (`⇧⌘G`)**: Connect an existing GitHub repository or create a new one directly in LaTeXaP using **GitHub CLI (`gh`)**, a **Personal Access Token** stored securely in **macOS Keychain**, or **SSH (`~/.ssh`)**.
-   - **Multi-Project Layout (`projects/<slug>/`)**: Organize multiple independent papers, lab reports, and theses inside one repository—each isolated in `projects/<slug>/` with its own `main.tex`, `references.bib`, `figures/`, and `project.json`, coordinated by `.latexap-workspace.json` and a LaTeX `.gitignore` (with optional **"Include compiled PDFs in commits"** and auto-discovery/import of existing `.tex` files).
-   - **On-Device AI Commit Suggestion Dialog (`⌘S` / `⌥⌘S` on Apple Silicon Macs, `v0.5.0`)**: Saving changes in a connected GitHub project analyzes your modified LaTeX `\section` headings, new BibTeX entries, citations, figures, and math equations and pops up the **Commit Suggestion Dialog** pre-filled with a clear, editable commit message generated locally on Apple Silicon Metal GPU (`llama.cpp` GGUF presets **Qwen 2.5 1.5B**, **Qwen 2.5 0.5B**, or **Qwen 3 0.6B**, zero-download local **Ollama** reuse on `127.0.0.1:11434`, or instant **LaTeX Diff Analyzer**)—making every commit snapshot easy to identify later in **History (`⌥⌘H`)**. Uncheck *"Suggest commit message dialog on Save (⌘S)"* anytime if you prefer silent timestamped `⌘S` saves.
-   - **Automatic Background Sync & Direct-Repo Safety (`v0.3.4`)**: Periodically fetches remote refs on launch, every 90 seconds, and on app focus—automatically fast-forwarding when your working tree is clean, or showing a non-intrusive **Remote Updates** banner with one-click **Pull & Sync** when you have unsaved edits or local commits. Unsaved edits are preserved via `--autostash` during manual sync, and clean rebases during save-and-push automatically reload merged remote edits into the editor.
-   - **Per-Project Commit History & Version Restore (`⌥⌘H`)**: Browse commits scoped to the active project, preview historical `.tex`/`.bib` snapshots, rendered `main.pdf` snapshots (`v0.3.8.1`), or diffs, and restore any prior version via a safe forward commit that keeps full history intact.
-   - **Guided Conflict Recovery**: Pauses compilation on merge conflicts and lets you resolve per-file or keep both versions (`Keep Both Copies`, `Keep My Local Version`, or `Use GitHub Version`).
-
-6. **Custom Fonts & Editor Typography (`v0.1.2`)**
-   - **Font Manager (`⇧⌘F`) & Fonts Sidebar Tab**: Import local `.ttf`, `.otf`, and `.ttc` font files (via **View → Add Custom Font...**, **Add Font...**, or drag-and-drop), preview live customizable specimens (`10–36 pt`, Light/Dark surface), rename, and safely remove managed fonts with reference-aware confirmation.
-   - **XeTeX (`fontspec`) & CTAN Font Presets**: Apply custom fonts or macOS system fonts directly to your document's **Main** (`\setmainfont`), **Sans** (`\setsansfont`), **Mono** (`\setmonofont`), or named **`\newfontfamily`** preamble roles, or insert one-click CTAN font packages (`libertinus`, `ebgaramond`, `fira`, `plex`, `lmodern`, `tgpagella`). Managed fonts are stored non-invasively in `~/Library/Application Support/LaTeXaP/Fonts/` and automatically exposed to Tectonic.
-   - **Code Editor Font Picker & Multi-Theme Switcher (`v0.3.5`)**: Choose System Monospaced, any macOS monospaced font, or an imported custom font (`10–24 pt`), and switch the editing pane between 8 curated light and dark themes (**Studio Light**, **Solarized Light**, **Sepia Paper**, **Studio Dark**, **Dracula**, **Monokai Pro**, **Nord**, and **Solarized Dark**) from the editor header bar, font popover, or **View → Editing Pane Theme** menu.
-
-7. **PDF & Submission Export + In-App Auto-Updater (`v0.3.4`)**
-   - Export compiled PDF documents (**Export PDF** / `⇧⌘E`) or self-contained submission packages (**Export Submission Bundle (.zip)** / `⌥⇧⌘E`).
-   - Built-in **Release Auto-Updater** checks GitHub Releases for new versions and supports one-click download, extraction, and installation (with an optional automatic update toggle).
-
-See the **[Documentation Hub](docs/README.md)**, **[Quick Start Guide](docs/quick-start-guide.md)**, **[How to Use LaTeXaP](docs/how-to-use.md)**, **[Functions & Features Reference](docs/features-and-functions-reference.md)**, **[Keyboard Shortcuts & LaTeX Guide](docs/keyboard-shortcuts-and-latex-guide.md)**, and **[CHANGELOG.md](CHANGELOG.md)**—along with engineering & UX specifications for [GitHub Multi-Project Storage](docs/github-repo-storage-architecture.md) ([UX](docs/github-repo-storage-ux.md)), the [Academic Paper Authoring Suite](docs/academic-suite-architecture.md) ([UX](docs/academic-suite-ux.md)), and [Custom Fonts](docs/custom-fonts-architecture.md) ([UX](docs/custom-fonts-ux.md)).
+3. **Academic Authoring Suite, 3-Tier Font Studio & GitHub Multi-Project Sync**
+   - **13 Starter Templates & Paper Setup Wizard (`⇧⌘N` / `Ctrl+Shift+N`)**: APA 7th, IEEE, ACM, MLA, STEM Lab Report, Thesis, Beamer, `expl3` Showcase, Python Scientific, and TikZ.
+   - **CrossRef / DOI / arXiv / ISBN Citation Picker (`⇧⌘K` / `Ctrl+Shift+K`)**, Visual Math/Matrix/Spreadsheet Table/`pgfplots` Chart Studio, Plain-English Error Demystifier with 1-Click Auto-Fix, Pre-Flight Checklist, and Rubric Budgets.
+   - **3-Tier Font Manager (`⇧⌘F` / `Ctrl+Shift+F`)**: Live specimen previews across **Custom Imported Fonts**, **CTAN Font Packages**, and **OS System Fonts** (macOS, Windows, and Linux) with one-click XeTeX `fontspec` role injection.
+   - **GitHub Multi-Project Workspace (`⇧⌘G` / `Ctrl+Shift+G`)**: OS Keychain / Windows Credential Manager / Linux Secret Service integration, `projects/<slug>/` multi-manuscript repositories, commit history & version restore, and local AI commit message suggestions (`llama.cpp` GGUF, local Ollama, or sub-millisecond LaTeX Diff Analyzer).
 
 ---
 
 ## Installation
 
 <a id="quick-install"></a>
-### Option 1: Install Latest Release via Terminal (Recommended — No Gatekeeper Prompt)
-Run these commands in Terminal to download the latest release directly from GitHub into `/Applications` and launch **LaTeXaP**:
+### macOS (Apple Silicon, macOS 14.0+)
+Run these commands in Terminal to install the latest release directly into `/Applications` without Gatekeeper prompts:
 
 ```bash
 curl -fsSL -o /tmp/LaTeXaP.zip https://github.com/jameslloyd/LaTeXaP/releases/latest/download/LaTeXaP-macOS.zip
@@ -122,44 +107,44 @@ rm -f /tmp/LaTeXaP.zip
 open /Applications/LaTeXaP.app
 ```
 
-> *Note*: The `.app` bundle includes a standalone, self-contained **Tectonic** typesetting engine — no separate TeX Live, MacTeX, or Homebrew installation is required.
-
-### Option 2: Download from GitHub Releases (Browser)
-1. **Download**: Grab the latest `LaTeXaP-macOS.zip` archive from [**GitHub Releases**](https://github.com/jameslloyd/LaTeXaP/releases/latest).
-2. **Unzip**: Double-click `LaTeXaP-macOS.zip` in Finder to extract **`LaTeXaP.app`**.
-3. **Move to Applications**: Drag **`LaTeXaP.app`** into your **`/Applications`** folder.
-4. **Launch**: Open **LaTeXaP** from `/Applications` or Spotlight (`⌘Space`).
-   - *macOS Gatekeeper tip*: Because the release binary is ad-hoc signed (not notarized with a paid Apple Developer ID), macOS may show *"Apple could not verify LaTeXaP"* when downloaded through a web browser. Either click **Open Anyway** in **System Settings → Privacy & Security**, or strip the browser quarantine attribute in Terminal:
-     ```bash
-     xattr -cr /Applications/LaTeXaP.app
-     ```
-
 <a id="windows-install"></a>
-### Windows (Windows 10/11 x64 — Tauri v2 Desktop Preview)
-1. **Download**: Grab the latest **`LaTeXaP-Windows-x64-Setup.exe`** installer from [**GitHub Releases**](https://github.com/jameslloyd/LaTeXaP/releases/latest/download/LaTeXaP-Windows-x64-Setup.exe) (16 MB, includes embedded `tectonic.exe` — no MiKTeX or TeX Live required).
-2. **Install**: Run `LaTeXaP-Windows-x64-Setup.exe`.
-   - *Windows SmartScreen tip*: Because the installer is not signed with a commercial Authenticode certificate yet, Windows SmartScreen may show *"Windows protected your PC"*. Click **More info → Run anyway** to proceed.
-3. **Build from Source (Windows / Cross-Platform)**:
-   ```powershell
-   git clone https://github.com/jameslloyd/LaTeXaP.git
-   cd LaTeXaP/desktop
-   npm install
-   npx tauri dev
-   ```
+### Windows (Windows 10/11 x64 — Native DirectX 12 / Vulkan)
+1. **Installer (`Setup.exe`)**: Download and run [**`LaTeXaP-Windows-x64-Setup.exe`**](https://github.com/jameslloyd/LaTeXaP/releases/latest/download/LaTeXaP-Windows-x64-Setup.exe) (per-user installer with Start Menu & Desktop shortcuts and bundled `tectonic.exe` — no Administrator UAC prompt or MiKTeX required).
+2. **Portable (`.zip`)**: Or download [**`LaTeXaP-Windows-x64.zip`**](https://github.com/jameslloyd/LaTeXaP/releases/latest/download/LaTeXaP-Windows-x64.zip), extract anywhere, and run `LaTeXaP.exe`.
+
+<a id="linux-install"></a>
+### Linux (x86_64 — Wayland & X11 Vulkan / OpenGL)
+- **Ubuntu / Debian (`.deb`)**:
+  ```bash
+  curl -fsSL -o /tmp/LaTeXaP-Linux-x64.deb https://github.com/jameslloyd/LaTeXaP/releases/latest/download/LaTeXaP-Linux-x64.deb
+  sudo apt install /tmp/LaTeXaP-Linux-x64.deb
+  latexap
+  ```
+- **Portable Tarball (`.tar.gz`)**:
+  ```bash
+  curl -fsSL https://github.com/jameslloyd/LaTeXaP/releases/latest/download/LaTeXaP-Linux-x64.tar.gz | tar -xz
+  ./LaTeXaP-v0.7.0-Linux-x64/LaTeXaP
+  ```
 
 ---
 
-## Building from Source (macOS)
+## Building & Cross-Packaging from Source
 
-### Run Directly via Swift Package Manager
+### Native Build & Test Suite
 ```bash
-git clone https://github.com/jameslloyd/LaTeXaP.git
-cd LaTeXaP
-swift run
+cargo test --workspace
+cargo run --release -p latexap-app
 ```
 
-### Package Standalone macOS `.app` Bundle (with Embedded Tectonic)
+### Package Releases Locally (from macOS)
 ```bash
+# 1. macOS .app bundle + LaTeXaP-macOS.zip
 ./scripts/package_app.sh
-open build/LaTeXaP.app
+
+# 2. Windows x64 LaTeXaP.exe + LaTeXaP-Windows-x64.zip (+ Setup.exe via makensis)
+#    Requires: brew install cargo-xwin makensis
+./scripts/package_windows_from_mac.sh
+
+# 3. Linux x64 LaTeXaP + .tar.gz + .deb (via Docker or cargo-zigbuild)
+./scripts/package_linux_from_mac.sh
 ```

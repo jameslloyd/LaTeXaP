@@ -1,0 +1,32 @@
+[package]
+name = "latexap-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["in-process-tectonic"]
+in-process-tectonic = ["dep:tectonic"]
+
+[dependencies]
+parking_lot.workspace = true
+rustc-hash.workspace = true
+xxhash-rust.workspace = true
+crossbeam-channel.workspace = true
+rayon.workspace = true
+memmap2.workspace = true
+lru.workspace = true
+once_cell.workspace = true
+flate2.workspace = true
+regex.workspace = true
+serde.workspace = true
+uuid.workspace = true
+
+tectonic = { workspace = true, optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+hayro.workspace = true
+
+[dev-dependencies]
+latexap-core.workspace = true
+hayro.workspace = true

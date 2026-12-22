@@ -4,8 +4,11 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
-echo "Building LaTeXaP (Release)..."
-swift build -c release
+VERSION="0.7.0"
+BUILD_NUM="23"
+
+echo "Building LaTeXaP v${VERSION} for macOS (Release — LTO + native Apple Silicon SIMD)..."
+cargo build --release -p latexap-app
 
 APP_DIR="$PROJECT_DIR/build/LaTeXaP.app"
 CONTENTS_DIR="$APP_DIR/Contents"
@@ -15,7 +18,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
-cp "$PROJECT_DIR/.build/release/LaTeXaP" "$MACOS_DIR/LaTeXaP"
+cp "$PROJECT_DIR/target/release/LaTeXaP" "$MACOS_DIR/LaTeXaP"
 chmod +x "$MACOS_DIR/LaTeXaP"
 
 # Embed AppIcon.icns and AppIcon-1024.png
@@ -26,29 +29,37 @@ if [[ -f "$PROJECT_DIR/Resources/AppIcon-1024.png" ]]; then
   cp "$PROJECT_DIR/Resources/AppIcon-1024.png" "$RESOURCES_DIR/AppIcon-1024.png"
 fi
 
-# Embed standalone Tectonic binary inside Resources so the app is self-contained on any Mac
-TECTONIC_CACHE="$PROJECT_DIR/.build/tectonic-standalone"
+# Embed standalone Tectonic binary fallback inside Resources so subprocess hard-kill mode is 100% self-contained
+TECTONIC_CACHE="$PROJECT_DIR/build/tectonic-cache-macos"
 mkdir -p "$TECTONIC_CACHE"
 if [[ ! -x "$TECTONIC_CACHE/tectonic" ]]; then
-  echo "Downloading standalone statically-linked Tectonic engine..."
-  curl -fsSL "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-aarch64-apple-darwin.tar.gz" | tar -xz -C "$TECTONIC_CACHE"
-  chmod +x "$TECTONIC_CACHE/tectonic"
+  if [[ -x "/Users/james/code/LaTeXaP/.build/tectonic-standalone/tectonic" ]]; then
+    cp "/Users/james/code/LaTeXaP/.build/tectonic-standalone/tectonic" "$TECTONIC_CACHE/tectonic"
+    chmod +x "$TECTONIC_CACHE/tectonic"
+  else
+    echo "Downloading standalone Tectonic 0.17.0 fallback binary for macOS arm64..."
+    curl -fsSL "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-aarch64-apple-darwin.tar.gz" | tar -xz -C "$TECTONIC_CACHE"
+    chmod +x "$TECTONIC_CACHE/tectonic"
+  fi
 fi
 
 if [[ -x "$TECTONIC_CACHE/tectonic" ]]; then
-  echo "Embedding standalone Tectonic engine..."
+  echo "Embedding standalone Tectonic fallback binary..."
   cp "$TECTONIC_CACHE/tectonic" "$RESOURCES_DIR/tectonic"
   chmod +x "$RESOURCES_DIR/tectonic"
 elif command -v tectonic >/dev/null 2>&1; then
   TECTONIC_PATH="$(command -v tectonic)"
-  echo "Embedding local Tectonic engine from $TECTONIC_PATH..."
+  echo "Embedding local Tectonic fallback binary from $TECTONIC_PATH..."
   cp "$TECTONIC_PATH" "$RESOURCES_DIR/tectonic"
   chmod +x "$RESOURCES_DIR/tectonic"
 fi
-xattr -cr "$RESOURCES_DIR/tectonic" 2>/dev/null || true
-codesign --force --sign - "$RESOURCES_DIR/tectonic"
 
-cat << 'EOF' > "$CONTENTS_DIR/Info.plist"
+if [[ -f "$RESOURCES_DIR/tectonic" ]]; then
+  xattr -cr "$RESOURCES_DIR/tectonic" 2>/dev/null || true
+  codesign --force --sign - "$RESOURCES_DIR/tectonic"
+fi
+
+cat << EOF > "$CONTENTS_DIR/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -70,9 +81,9 @@ cat << 'EOF' > "$CONTENTS_DIR/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.6.2</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>22</string>
+    <string>${BUILD_NUM}</string>
     <key>NSHumanReadableCopyright</key>
     <string>https://github.com/jameslloyd/LaTeXaP.git</string>
     <key>LSMinimumSystemVersion</key>
@@ -85,20 +96,18 @@ cat << 'EOF' > "$CONTENTS_DIR/Info.plist"
 </plist>
 EOF
 
-# Strip any quarantine or extended attributes and deep ad-hoc sign the entire .app bundle
-# so that Info.plist and Resources are properly bound and sealed.
 xattr -cr "$APP_DIR" 2>/dev/null || true
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
-
 touch "$APP_DIR"
-echo "Created macOS application bundle at: $APP_DIR"
 
-ZIP_PATH="$PROJECT_DIR/build/LaTeXaP-v0.6.2-macOS.zip"
-LATEST_ZIP_PATH="$PROJECT_DIR/build/LaTeXaP-macOS.zip"
-rm -f "$ZIP_PATH" "$LATEST_ZIP_PATH"
-ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
-cp "$ZIP_PATH" "$LATEST_ZIP_PATH"
-echo "Created release zip archives at:"
-echo "  - $ZIP_PATH"
-echo "  - $LATEST_ZIP_PATH"
+VERSIONED_ZIP="$PROJECT_DIR/build/LaTeXaP-v${VERSION}-macOS.zip"
+LATEST_ZIP="$PROJECT_DIR/build/LaTeXaP-macOS.zip"
+rm -f "$VERSIONED_ZIP" "$LATEST_ZIP"
+ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$VERSIONED_ZIP"
+cp "$VERSIONED_ZIP" "$LATEST_ZIP"
+
+echo "Packaged macOS app bundle (v${VERSION}):"
+echo "  - App:           $APP_DIR"
+echo "  - Versioned Zip: $VERSIONED_ZIP"
+echo "  - Stable Zip:    $LATEST_ZIP"
